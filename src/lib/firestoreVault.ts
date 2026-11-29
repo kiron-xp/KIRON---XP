@@ -659,6 +659,8 @@ export async function updateProfileMediaDoc(
 
   const cleanTitle = String(updatedEntry.title ?? '').trim().slice(0, 160);
   const cleanCategory = updatedEntry.category?.trim().slice(0, 60);
+  const cleanNumberValue = updatedEntry.numberValue?.trim().slice(0, 120);
+  const cleanFileName = updatedEntry.fileName?.trim().slice(0, 200);
   const cleanNote = updatedEntry.note?.trim().slice(0, 500);
   const validThumb =
     typeof updatedEntry.thumbnailDataUrl === 'string' &&
@@ -670,6 +672,8 @@ export async function updateProfileMediaDoc(
   const patch: Record<string, unknown> = {
     title: cleanTitle,
     category: cleanCategory ? cleanCategory : deleteField(),
+    numberValue: cleanNumberValue ? cleanNumberValue : deleteField(),
+    fileName: cleanFileName ? cleanFileName : deleteField(),
     note: cleanNote ? cleanNote : deleteField(),
     thumbnailDataUrl: validThumb ? validThumb : deleteField(),
     updatedAt: now,
@@ -683,6 +687,8 @@ export async function updateProfileMediaDoc(
       id: docId,
       title: cleanTitle,
       category: cleanCategory || undefined,
+      numberValue: cleanNumberValue || undefined,
+      fileName: cleanFileName || undefined,
       note: cleanNote || undefined,
       thumbnailDataUrl: validThumb,
       updatedAt: now,

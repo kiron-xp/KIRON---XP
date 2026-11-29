@@ -38,11 +38,20 @@ import { Translations } from '../lib/i18n';
 import { compressImageForVault, fileToBase64DataUrl, optimize4kImageForVault } from '../lib/storage';
 import { ProfileMediaEntry, ProfileMediaKind } from '../types';
 
+interface IncomingSharedMedia {
+  files: File[];
+  title: string;
+  text: string;
+  nonce: number;
+}
+
 interface SecurityBackupViewProps {
   t: Translations;
   profileMedia: ProfileMediaEntry[];
   openAddNonce?: number;
   quotaExceeded?: boolean;
+  incomingSharedMedia?: IncomingSharedMedia | null;
+  onClearIncomingSharedMedia?: () => void;
   onAddProfileMedia: (
     entry: ProfileMediaEntry,
     onProgress?: (pct: number) => void
@@ -104,6 +113,43 @@ function isVideoUploadFile(file: File): boolean {
     file.type.startsWith('video/') ||
     /\.(mp4|mov|webm|mkv|avi|3gp|m4v)$/i.test(file.name)
   );
+}
+
+function isAudioSharedFile(file: File): boolean {
+  return (
+    file.type.startsWith('audio/') ||
+    file.type === 'application/ogg' ||
+    /\.(ogg|oga|opus|m4a|mp3|aac|wav|amr|webm|3gp)$/i.test(file.name)
+  );
+}
+
+function isImageSharedFile(file: File): boolean {
+  return (
+    file.type.startsWith('image/') ||
+    /\.(jpg|jpeg|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name)
+  );
+}
+
+function isApkSharedFile(file: File): boolean {
+  return (
+    file.type === 'application/vnd.android.package-archive' ||
+    /\.apk$/i.test(file.name)
+  );
+}
+
+function detectVoiceSourceHint(
+  files: File[],
+  title: string,
+  text: string
+): (typeof VOICE_SOURCES)[number] | undefined {
+  const combined = `${files.map((f) => f.name).join(' ')} ${title} ${text}`.toLowerCase();
+  if (combined.includes('telegram') || /\btg[_-]/i.test(combined)) return 'TELEGRAM';
+  if (combined.includes('whatsapp') || /ptt-\d+|wa\d+/i.test(combined)) return 'WHATSAPP';
+  if (combined.includes('imo')) return 'IMO';
+  if (combined.includes('facebook') || combined.includes('messenger') || combined.includes('audioclip')) {
+    return 'FACEBOOK';
+  }
+  return undefined;
 }
 
 function isVideoMediaEntry(entry: ProfileMediaEntry): boolean {
@@ -175,6 +221,8 @@ export function SecurityBackupView({
   profileMedia,
   openAddNonce = 0,
   quotaExceeded = false,
+  incomingSharedMedia = null,
+  onClearIncomingSharedMedia,
   onAddProfileMedia,
   onUpdateProfileMedia,
   onDeleteProfileMedia,
@@ -188,6 +236,9 @@ export function SecurityBackupView({
   const [numberValue, setNumberValue] = useState('');
   const [numberTitle, setNumberTitle] = useState('');
   const [numberNote, setNumberNote] = useState('');
+  const [numberThumbnailDataUrl, setNumberThumbnailDataUrl] = useState<string | undefined>(
+    undefined
+  );
 
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -226,6 +277,7 @@ export function SecurityBackupView({
     numberValue: string;
     title: string;
     caption: string;
+    thumbnailDataUrl?: string;
   } | null>(null);
   const [savingNumberEdit, setSavingNumberEdit] = useState(false);
   const [editNumberError, setEditNumberError] = useState('');
@@ -298,10 +350,65 @@ export function SecurityBackupView({
     if (openAddNonce > 0) {
       setUploadError('');
       setNumberFormOpen(false);
+      setNumberThumbnailDataUrl(undefined);
       clearPendingUpload();
       setUploadPanelOpen(true);
     }
   }, [openAddNonce]);
+
+  useEffect(() => {
+    if (!incomingSharedMedia || incomingSharedMedia.files.length === 0) return;
+
+    const { files, title, text } = incomingSharedMedia;
+    setUploadError('');
+    setNumberFormOpen(false);
+    setNumberThumbnailDataUrl(undefined);
+    clearPendingUpload();
+    setUploadPanelOpen(true);
+
+    const oversized = files.some((file) => file.size > MAX_MEDIA_FILE_BYTES);
+    if (oversized) {
+      setUploadError(t.mediaVideoTooLarge);
+      onClearIncomingSharedMedia?.();
+      return;
+    }
+
+    const firstFile = files[0];
+    let detectedKind: 'photo' | 'video' | 'apk' | 'voice' = 'voice';
+    if (files.every((f) => isImageSharedFile(f))) {
+      detectedKind = 'photo';
+    } else if (isVideoUploadFile(firstFile)) {
+      detectedKind = 'video';
+    } else if (isApkSharedFile(firstFile)) {
+      detectedKind = 'apk';
+    } else if (isAudioSharedFile(firstFile)) {
+      detectedKind = 'voice';
+    }
+
+    const previewUrls =
+      detectedKind === 'photo' ? files.map((file) => URL.createObjectURL(file)) : [];
+
+    setPendingUpload({
+      kind: detectedKind,
+      files,
+      title: title.trim(),
+      caption: text.trim(),
+      category:
+        detectedKind === 'apk'
+          ? 'WHATSAPP'
+          : detectedKind === 'voice'
+          ? detectVoiceSourceHint(files, title, text)
+          : undefined,
+      previewUrls,
+      thumbnailDataUrl: undefined,
+    });
+    setFilterKind(detectedKind);
+    onClearIncomingSharedMedia?.();
+
+    window.setTimeout(() => {
+      uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 80);
+  }, [incomingSharedMedia?.nonce]);
 
   useEffect(() => {
     return () => {
@@ -766,6 +873,20 @@ export function SecurityBackupView({
     }
   };
 
+  const handleSelectNumberThumbnail = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const imgFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!imgFile) return;
+
+    setUploadError('');
+    try {
+      const compressed = await compressImageForVault(imgFile, 400, 180000);
+      setNumberThumbnailDataUrl(compressed);
+    } catch {
+      setUploadError(t.importErrorToast);
+    }
+  };
+
   const handleSaveNumber = async (e: React.FormEvent) => {
     e.preventDefault();
     setUploadError('');
@@ -787,6 +908,7 @@ export function SecurityBackupView({
         title: numberTitle.trim().slice(0, 160),
         numberValue: cleanNum.slice(0, 120),
         note: numberNote.trim().slice(0, 500) || undefined,
+        thumbnailDataUrl: numberThumbnailDataUrl,
         mimeType: 'text/plain',
         chunkCount: 0,
         createdAt: now,
@@ -796,6 +918,7 @@ export function SecurityBackupView({
       setNumberValue('');
       setNumberTitle('');
       setNumberNote('');
+      setNumberThumbnailDataUrl(undefined);
       setNumberFormOpen(false);
       setFilterKind('number');
       setUploadPanelOpen(false);
@@ -814,7 +937,22 @@ export function SecurityBackupView({
       numberValue: rawNum,
       title: cleanTitle,
       caption: item.note ?? '',
+      thumbnailDataUrl: item.thumbnailDataUrl,
     });
+  };
+
+  const handleEditNumberThumbnail = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const imgFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!imgFile) return;
+
+    setEditNumberError('');
+    try {
+      const compressed = await compressImageForVault(imgFile, 400, 180000);
+      setEditingNumber((prev) => (prev ? { ...prev, thumbnailDataUrl: compressed } : prev));
+    } catch {
+      setEditNumberError(t.importErrorToast);
+    }
   };
 
   const handleSaveNumberEdit = async (e: React.FormEvent) => {
@@ -835,6 +973,7 @@ export function SecurityBackupView({
           numberValue: cleanNum.slice(0, 120),
           title: editingNumber.title.trim().slice(0, 160),
           note: editingNumber.caption.trim().slice(0, 500) || undefined,
+          thumbnailDataUrl: editingNumber.thumbnailDataUrl,
         },
         { newFilePicked: false }
       );
@@ -1154,7 +1293,7 @@ export function SecurityBackupView({
   };
 
   const lightboxMediaSrc = lightboxItem
-    ? lightboxItem.kind === 'apk'
+    ? lightboxItem.kind === 'apk' || lightboxItem.kind === 'number'
       ? lightboxItem.thumbnailDataUrl
       : lightboxItem.dataUrl ||
         mediaUrls[lightboxItem.id] ||
@@ -1670,10 +1809,59 @@ export function SecurityBackupView({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {t.mediaApkThumbnailLabel}
+                </label>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {numberThumbnailDataUrl ? (
+                    <img
+                      src={numberThumbnailDataUrl}
+                      alt="Number thumbnail"
+                      className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+                      <Hash className="w-5 h-5" />
+                    </div>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer transition-colors">
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      {numberThumbnailDataUrl
+                        ? t.mediaApkChangeThumbnailBtn
+                        : t.mediaApkPickThumbnailBtn}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploading}
+                      onChange={handleSelectNumberThumbnail}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {numberThumbnailDataUrl && (
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => setNumberThumbnailDataUrl(undefined)}
+                      className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    >
+                      {t.mediaApkRemoveThumbnailBtn}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setNumberFormOpen(false)}
+                  onClick={() => {
+                    setNumberFormOpen(false);
+                    setNumberThumbnailDataUrl(undefined);
+                  }}
                   className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   {t.cancel}
@@ -2553,84 +2741,106 @@ export function SecurityBackupView({
                   className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
                 >
                   <div className="flex items-center justify-between gap-3 sm:gap-5">
-                    {/* Left Side: MD KIRON MONDAL + Pencil Menu, Title, Caption */}
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                          MD KIRON MONDAL
-                        </h3>
+                    {/* Left Side: Gallery Photo + MD KIRON MONDAL + Pencil Menu, Title, Caption */}
+                    <div className="min-w-0 flex-1 flex items-center gap-3 sm:gap-4">
+                      {item.thumbnailDataUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxItem(item)}
+                          title={displayTitle || 'MD KIRON MONDAL'}
+                          className="w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer"
+                        >
+                          <img
+                            src={item.thumbnailDataUrl}
+                            alt={displayTitle || 'MD KIRON MONDAL'}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <div className="w-14 h-14 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+                          <Hash className="w-5 h-5" />
+                        </div>
+                      )}
 
-                        <div className="relative shrink-0" data-photo-menu>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenPhotoMenuId((prev) =>
-                                prev === item.id ? null : item.id
-                              )
-                            }
-                            aria-expanded={openPhotoMenuId === item.id}
-                            aria-haspopup="menu"
-                            title={t.editAccount}
-                            aria-label={t.editAccount}
-                            className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
-                              openPhotoMenuId === item.id
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
-                            }`}
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                            MD KIRON MONDAL
+                          </h3>
 
-                          {openPhotoMenuId === item.id && (
-                            <div
-                              role="menu"
-                              className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                          <div className="relative shrink-0" data-photo-menu>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenPhotoMenuId((prev) =>
+                                  prev === item.id ? null : item.id
+                                )
+                              }
+                              aria-expanded={openPhotoMenuId === item.id}
+                              aria-haspopup="menu"
+                              title={t.editAccount}
+                              aria-label={t.editAccount}
+                              className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
+                                openPhotoMenuId === item.id
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
+                              }`}
                             >
-                              {onUpdateProfileMedia && (
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+
+                            {openPhotoMenuId === item.id && (
+                              <div
+                                role="menu"
+                                className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                              >
+                                {onUpdateProfileMedia && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenPhotoMenuId(null);
+                                      openEditNumberModal(item);
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    <span>{t.editAccount}</span>
+                                  </button>
+                                )}
+
+                                <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
                                 <button
                                   type="button"
                                   role="menuitem"
                                   onClick={() => {
                                     setOpenPhotoMenuId(null);
-                                    openEditNumberModal(item);
+                                    setConfirmDeleteId(isConfirming ? null : item.id);
                                   }}
-                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
                                 >
-                                  <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  <span>{t.editAccount}</span>
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{t.deleteAccount}</span>
                                 </button>
-                              )}
-
-                              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
-
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenPhotoMenuId(null);
-                                  setConfirmDeleteId(isConfirming ? null : item.id);
-                                }}
-                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                <span>{t.deleteAccount}</span>
-                              </button>
-                            </div>
-                          )}
+                              </div>
+                            )}
+                          </div>
                         </div>
+
+                        {displayTitle && (
+                          <p className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-300 break-words">
+                            {displayTitle}
+                          </p>
+                        )}
+
+                        {item.note && (
+                          <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white break-words leading-snug whitespace-pre-wrap">
+                            {item.note}
+                          </p>
+                        )}
                       </div>
-
-                      {displayTitle && (
-                        <p className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-300 break-words">
-                          {displayTitle}
-                        </p>
-                      )}
-
-                      {item.note && (
-                        <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white break-words leading-snug whitespace-pre-wrap">
-                          {item.note}
-                        </p>
-                      )}
                     </div>
 
                     {/* Right Side: Gmail-style box — SADIYA (hides number) + Copy button below */}
@@ -3650,6 +3860,53 @@ export function SecurityBackupView({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {editingNumber.thumbnailDataUrl ? (
+                <img
+                  src={editingNumber.thumbnailDataUrl}
+                  alt={editingNumber.title || 'Number'}
+                  className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Hash className="w-5 h-5" />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer transition-colors">
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    {editingNumber.thumbnailDataUrl
+                      ? t.mediaApkChangeThumbnailBtn
+                      : t.mediaApkPickThumbnailBtn}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={savingNumberEdit}
+                    onChange={handleEditNumberThumbnail}
+                    className="sr-only"
+                  />
+                </label>
+
+                {editingNumber.thumbnailDataUrl && (
+                  <button
+                    type="button"
+                    disabled={savingNumberEdit}
+                    onClick={() =>
+                      setEditingNumber((prev) =>
+                        prev ? { ...prev, thumbnailDataUrl: undefined } : prev
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                  >
+                    {t.mediaApkRemoveThumbnailBtn}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div>

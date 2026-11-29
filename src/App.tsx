@@ -22,9 +22,11 @@ import { AddAccountView } from './components/AddAccountView';
 import { EmailVaultView } from './components/EmailVaultView';
 import { LockScreen } from './components/LockScreen';
 import { NotesDiaryView } from './components/NotesDiaryView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SecurityBackupView } from './components/SecurityBackupView';
 import { SiteSettingsView } from './components/SiteSettingsView';
 import { VaultView } from './components/VaultView';
+import { consumePendingShareTargetFiles } from './lib/shareTarget';
 import {
   deleteAccountDoc,
   deleteEmailDoc,
@@ -114,6 +116,12 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const [pendingSharedMedia, setPendingSharedMedia] = useState<{
+    files: File[];
+    title: string;
+    text: string;
+    nonce: number;
+  } | null>(null);
   const quotaNoticeShownRef = useRef(false);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
@@ -262,6 +270,69 @@ export default function App() {
     }
     ogUrlMeta.content = canonicalUrl;
   }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const checkIncomingShare = async () => {
+      const payload = await consumePendingShareTargetFiles();
+      if (!active) return;
+
+      if (window.location.search.includes('shared=1')) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState(null, '', cleanUrl);
+      }
+
+      if (payload && payload.files.length > 0) {
+        setPendingSharedMedia({
+          files: payload.files,
+          title: payload.title,
+          text: payload.text,
+          nonce: Date.now(),
+        });
+      }
+    };
+
+    void checkIncomingShare();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkIncomingShare();
+      }
+    };
+
+    const handleWindowFocus = () => {
+      void checkIncomingShare();
+    };
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string } | undefined;
+      if (data?.type === 'KIRON_SHARE_RECEIVED') {
+        void checkIncomingShare();
+      }
+    };
+
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (siteUnlocked && !isLocked && pendingSharedMedia) {
+      setActiveTab('security');
+    }
+  }, [siteUnlocked, isLocked, pendingSharedMedia]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -730,6 +801,8 @@ export default function App() {
                 )}
               </div>
 
+              <PWAInstallButton lang={lang} variant="drawer" />
+
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -807,9 +880,12 @@ export default function App() {
             })}
           </nav>
 
-          <span className="ml-auto md:ml-0 inline-flex items-center px-2.5 py-1 text-sm font-bold tracking-wide text-slate-900 dark:text-slate-100 shrink-0">
-            SADIYA
-          </span>
+          <div className="ml-auto md:ml-0 flex items-center gap-2 shrink-0">
+            <PWAInstallButton lang={lang} variant="header" />
+            <span className="inline-flex items-center px-2.5 py-1 text-sm font-bold tracking-wide text-slate-900 dark:text-slate-100 shrink-0">
+              SADIYA
+            </span>
+          </div>
         </header>
 
         {/* Main Viewport */}
@@ -871,6 +947,8 @@ export default function App() {
               profileMedia={vault.profileMedia ?? []}
               openAddNonce={mediaAddNonce}
               quotaExceeded={firestoreQuotaExceeded}
+              incomingSharedMedia={pendingSharedMedia}
+              onClearIncomingSharedMedia={() => setPendingSharedMedia(null)}
               onAddProfileMedia={handleAddProfileMedia}
               onUpdateProfileMedia={handleUpdateProfileMedia}
               onDeleteProfileMedia={handleDeleteProfileMedia}

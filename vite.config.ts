@@ -3,17 +3,116 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
   const githubPagesBase =
     repoName && !repoName.endsWith('.github.io') ? `/${repoName}/` : '/';
+  const basePath = process.env.GITHUB_ACTIONS ? githubPagesBase : '/';
 
   return {
-    base: process.env.GITHUB_ACTIONS ? githubPagesBase : '/',
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
+      VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
+        registerType: 'autoUpdate',
+        includeAssets: [
+          'favicon.ico',
+          'apple-touch-icon.png',
+          'favicon-48x48.png',
+          'favicon-96x96.png',
+          'favicon-192x192.png',
+          'icon-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
+        manifest: {
+          id: basePath,
+          name: 'KIRON-XP',
+          short_name: 'KIRON-XP',
+          description:
+            'KIRON-XP – Private encrypted personal vault for 2FA codes, emails, notes, photos, videos, voices, and APKs.',
+          theme_color: '#7c3aed',
+          background_color: '#020617',
+          display: 'standalone',
+          start_url: basePath,
+          scope: basePath,
+          icons: [
+            {
+              src: `${basePath}favicon-192x192.png`,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: `${basePath}icon-512x512.png`,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: `${basePath}pwa-maskable-512x512.png`,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+          share_target: {
+            action: `${basePath}share-target`,
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+              files: [
+                {
+                  name: 'media',
+                  accept: [
+                    'audio/*',
+                    'video/*',
+                    'image/*',
+                    'application/ogg',
+                    'application/octet-stream',
+                    'application/vnd.android.package-archive',
+                    '.ogg',
+                    '.oga',
+                    '.opus',
+                    '.m4a',
+                    '.mp3',
+                    '.aac',
+                    '.wav',
+                    '.amr',
+                    '.webm',
+                    '.3gp',
+                    '.mp4',
+                    '.mov',
+                    '.mkv',
+                    '.jpg',
+                    '.jpeg',
+                    '.png',
+                    '.webp',
+                    '.apk',
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        injectManifest: {
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        },
+        devOptions: {
+          enabled: true,
+          type: 'module',
+        },
+      }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
