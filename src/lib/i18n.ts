@@ -330,6 +330,13 @@ export interface Translations {
   mediaAdultPrivacyHide: string;
   mediaAdultPrivacyShow: string;
   mediaAdultEmptyDesc: string;
+  mediaUploadVoiceBtn: string;
+  mediaFilterVoice: string;
+  mediaVoiceSourceLabel: string;
+  mediaVoiceEmptyDesc: string;
+  mediaVoicePlayBtn: string;
+  mediaVoiceLoading: string;
+  mediaVoiceShareBtn: string;
 }
 
 const bn: Translations = {
@@ -654,6 +661,13 @@ const bn: Translations = {
   mediaAdultPrivacyHide: 'লুকান',
   mediaAdultPrivacyShow: 'দেখুন',
   mediaAdultEmptyDesc: 'বাম পাশের মেনু (☰) থেকে XP - 4 চাপ দিয়ে SEX ফটো বা ভিডিও আপলোড করুন।',
+  mediaUploadVoiceBtn: 'VOICE',
+  mediaFilterVoice: 'VOICE',
+  mediaVoiceSourceLabel: 'ভয়েজ মাধ্যম (ঐচ্ছিক)',
+  mediaVoiceEmptyDesc: 'Telegram, IMO, WhatsApp বা Facebook-এর ভয়েজ ফাইল বাছাই করে টাইটেল ও ক্যাপশনসহ সংরক্ষণ করুন।',
+  mediaVoicePlayBtn: 'ভয়েজ শুনুন',
+  mediaVoiceLoading: 'ভয়েজ লোড হচ্ছে...',
+  mediaVoiceShareBtn: 'শেয়ার',
 };
 
 const en: Translations = {
@@ -978,6 +992,13 @@ const en: Translations = {
   mediaAdultPrivacyHide: 'Hide',
   mediaAdultPrivacyShow: 'Show',
   mediaAdultEmptyDesc: 'Open the menu (☰) and select XP - 4 to upload SEX photos or videos.',
+  mediaUploadVoiceBtn: 'VOICE',
+  mediaFilterVoice: 'VOICE',
+  mediaVoiceSourceLabel: 'Voice Source (optional)',
+  mediaVoiceEmptyDesc: 'Select and save real voice messages from Telegram, IMO, WhatsApp, or Facebook with title and caption.',
+  mediaVoicePlayBtn: 'Play Voice',
+  mediaVoiceLoading: 'Loading voice...',
+  mediaVoiceShareBtn: 'Share',
 };
 
 export function getTranslations(lang: Language): Translations {

@@ -57,7 +57,7 @@ export interface SheetEntry {
   updatedAt: number;
 }
 
-export type ProfileMediaKind = 'photo' | 'screenshot' | 'video' | 'number' | 'apk' | 'adult';
+export type ProfileMediaKind = 'photo' | 'screenshot' | 'video' | 'number' | 'apk' | 'voice' | 'adult';
 
 export interface ProfileMediaEntry {
   id: string;

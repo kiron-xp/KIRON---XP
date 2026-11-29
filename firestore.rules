@@ -104,7 +104,7 @@ service cloud.firestore {
           'fileName', 'fileSize', 'dataUrl', 'thumbnailDataUrl', 'chunkCount', 'createdAt', 'updatedAt'
         ])
         && data.id == mediaId
-        && data.kind in ['photo', 'screenshot', 'video', 'number', 'apk', 'adult']
+        && data.kind in ['photo', 'screenshot', 'video', 'number', 'apk', 'voice', 'adult']
         && data.title is string && data.title.size() <= 160
         && isValidOptionalString(data, 'category', 60)
         && isValidOptionalString(data, 'numberValue', 120)

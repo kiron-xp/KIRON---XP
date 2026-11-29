@@ -218,7 +218,7 @@
         },
         "kind": {
           "type": "string",
-          "enum": ["photo", "screenshot", "video", "number", "apk", "adult"]
+          "enum": ["photo", "screenshot", "video", "number", "apk", "voice", "adult"]
         },
         "title": {
           "type": "string",

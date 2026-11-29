@@ -89,7 +89,7 @@ function cacheSiteEntryConfig(config: SiteEntryConfig): void {
 }
 
 const VALID_COLORS: NoteColor[] = ['default', 'emerald', 'amber', 'sky', 'rose', 'violet'];
-const VALID_MEDIA_KINDS: ProfileMediaKind[] = ['photo', 'screenshot', 'video', 'number', 'apk', 'adult'];
+const VALID_MEDIA_KINDS: ProfileMediaKind[] = ['photo', 'screenshot', 'video', 'number', 'apk', 'voice', 'adult'];
 const CHUNK_CHAR_SIZE = 760000;
 const INLINE_MEDIA_MAX_CHARS = 680000;
 export const MAX_MEDIA_CHUNKS = 200;
