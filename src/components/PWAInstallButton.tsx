@@ -5,7 +5,7 @@ import { Language } from '../types';
 
 interface PWAInstallButtonProps {
   lang: Language;
-  variant?: 'header' | 'drawer';
+  variant?: 'header' | 'drawer' | 'lockscreen';
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
@@ -16,6 +16,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const [showGuide, setShowGuide] = useState(false);
 
   if (isInstalled) {
+    return null;
+  }
+
+  if (variant === 'lockscreen' && !isInstallable) {
     return null;
   }
 
@@ -33,11 +37,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         className={
           variant === 'header'
             ? 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0'
+            : variant === 'lockscreen'
+            ? 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0'
             : 'w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap'
         }
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>{variant === 'header' ? 'Install' : label}</span>
+        <span>{variant === 'drawer' ? label : 'Install'}</span>
       </button>
     );
   }
@@ -79,7 +85,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             </div>
 
             {isIOS ? (
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                 {lang === 'bn'
                   ? '১. Safari ব্রাউজারের Share বাটনে চাপ দিন।\n২. নিচে স্ক্রল করে "Add to Home Screen" চাপুন।'
                   : '1. Tap the Share button in Safari toolbar.\n2. Scroll down and tap "Add to Home Screen".'}
@@ -87,8 +93,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             ) : (
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                 {lang === 'bn'
-                  ? '১. Chrome ব্রাউজারের উপরের ডান দিকের ⋮ মেনুতে চাপ দিন।\n২. "Install app" অথবা "Add to Home screen" সিলেক্ট করে ইনস্টল করুন।\n৩. ইনস্টল হলেই Telegram, IMO, WhatsApp বা Facebook থেকে শেয়ার অপশনে KIRON-XP দেখা যাবে।'
-                  : '1. Tap the ⋮ menu in the top-right corner of Chrome.\n2. Tap "Install app" or "Add to Home screen".\n3. Once installed, KIRON-XP will appear in Android Share sheets for Telegram, IMO, WhatsApp, and Facebook.'}
+                  ? '১. ফোনে আগে থেকে KIRON-XP শর্টকাট থাকলে সেটি Uninstall / Remove করুন।\n২. Google Chrome দিয়ে kiron-xp.github.io/KIRON---XP/ ওপেন করুন।\n৩. Chrome মেনু (⋮) থেকে "Add to home screen" -> "Install" (বা "Install app") চাপুন।\n৪. অ্যাপ হিসেবে ইনস্টল হলেই Telegram, IMO, WhatsApp থেকে শেয়ার অপশনে KIRON-XP শো করবে।'
+                  : '1. If an older KIRON-XP shortcut/app is installed on your phone, uninstall it first.\n2. Open kiron-xp.github.io/KIRON---XP/ in Google Chrome.\n3. Tap ⋮ menu -> "Install app" (or "Add to home screen" -> "Install").\n4. Once installed as an app, KIRON-XP will appear in Telegram, IMO, and WhatsApp share sheets.'}
               </p>
             )}
 

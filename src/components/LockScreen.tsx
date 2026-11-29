@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check, Copy, Eye, EyeOff, Globe, Lock, Moon, ShieldAlert, Sun, X } from 'lucide-react';
 import { Translations } from '../lib/i18n';
 import { Language, SiteEntryConfig, ThemeMode } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 import { resolveSocialAppAction, SOCIAL_APPS, SocialAppLogoSvg } from './SocialAppIcons';
 
 const APP_LOGO_URL = `${import.meta.env.BASE_URL}favicon-192x192.png`;
@@ -153,6 +154,7 @@ export function LockScreen({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton lang={lang} variant="lockscreen" />
           <button
             type="button"
             onClick={onToggleLang}
