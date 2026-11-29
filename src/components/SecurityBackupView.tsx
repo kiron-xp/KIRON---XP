@@ -194,6 +194,7 @@ export function SecurityBackupView({
   const [uploadError, setUploadError] = useState('');
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   const [revealedApkIds, setRevealedApkIds] = useState<Record<string, boolean>>({});
+  const [revealedNumberIds, setRevealedNumberIds] = useState<Record<string, boolean>>({});
   const [hiddenAdultIds, setHiddenAdultIds] = useState<Record<string, boolean>>({});
   const toggleAdultHidden = (key: string) =>
     setHiddenAdultIds((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -220,6 +221,14 @@ export function SecurityBackupView({
   const [sharingIds, setSharingIds] = useState<Record<string, boolean>>({});
   const [savingPhotoEdit, setSavingPhotoEdit] = useState(false);
   const [editPhotoError, setEditPhotoError] = useState('');
+  const [editingNumber, setEditingNumber] = useState<{
+    item: ProfileMediaEntry;
+    numberValue: string;
+    title: string;
+    caption: string;
+  } | null>(null);
+  const [savingNumberEdit, setSavingNumberEdit] = useState(false);
+  const [editNumberError, setEditNumberError] = useState('');
   const [editingApk, setEditingApk] = useState<{
     item: ProfileMediaEntry;
     title: string;
@@ -775,7 +784,7 @@ export function SecurityBackupView({
       const entry: ProfileMediaEntry = {
         id,
         kind: 'number',
-        title: numberTitle.trim().slice(0, 160) || cleanNum.slice(0, 160),
+        title: numberTitle.trim().slice(0, 160),
         numberValue: cleanNum.slice(0, 120),
         note: numberNote.trim().slice(0, 500) || undefined,
         mimeType: 'text/plain',
@@ -792,6 +801,48 @@ export function SecurityBackupView({
       setUploadPanelOpen(false);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const openEditNumberModal = (item: ProfileMediaEntry) => {
+    const rawNum = item.numberValue || item.title || '';
+    const cleanTitle =
+      item.title && item.title.trim() !== rawNum.trim() ? item.title : '';
+    setEditNumberError('');
+    setEditingNumber({
+      item,
+      numberValue: rawNum,
+      title: cleanTitle,
+      caption: item.note ?? '',
+    });
+  };
+
+  const handleSaveNumberEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingNumber || !onUpdateProfileMedia) return;
+    const cleanNum = editingNumber.numberValue.trim();
+    if (!cleanNum) {
+      setEditNumberError(t.mediaNumberRequired);
+      return;
+    }
+
+    setSavingNumberEdit(true);
+    setEditNumberError('');
+    try {
+      await onUpdateProfileMedia(
+        {
+          ...editingNumber.item,
+          numberValue: cleanNum.slice(0, 120),
+          title: editingNumber.title.trim().slice(0, 160),
+          note: editingNumber.caption.trim().slice(0, 500) || undefined,
+        },
+        { newFilePicked: false }
+      );
+      setEditingNumber(null);
+    } catch {
+      setEditNumberError(t.importErrorToast);
+    } finally {
+      setSavingNumberEdit(false);
     }
   };
 
@@ -2486,6 +2537,178 @@ export function SecurityBackupView({
               );
             })}
           </div>
+        ) : filterKind === 'number' ? (
+          <div className="space-y-3">
+            {filteredCategoryItems.map((item) => {
+              const isConfirming = confirmDeleteId === item.id;
+              const isCopied = copiedMediaId === item.id;
+              const isNumberRevealed = Boolean(revealedNumberIds[item.id]);
+              const numberVal = item.numberValue || item.title || '';
+              const displayTitle =
+                item.title && item.title.trim() !== numberVal.trim() ? item.title.trim() : '';
+
+              return (
+                <div
+                  key={item.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
+                >
+                  <div className="flex items-center justify-between gap-3 sm:gap-5">
+                    {/* Left Side: MD KIRON MONDAL + Pencil Menu, Title, Caption */}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                          MD KIRON MONDAL
+                        </h3>
+
+                        <div className="relative shrink-0" data-photo-menu>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenPhotoMenuId((prev) =>
+                                prev === item.id ? null : item.id
+                              )
+                            }
+                            aria-expanded={openPhotoMenuId === item.id}
+                            aria-haspopup="menu"
+                            title={t.editAccount}
+                            aria-label={t.editAccount}
+                            className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
+                              openPhotoMenuId === item.id
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
+                            }`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {openPhotoMenuId === item.id && (
+                            <div
+                              role="menu"
+                              className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                            >
+                              {onUpdateProfileMedia && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenPhotoMenuId(null);
+                                    openEditNumberModal(item);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  <span>{t.editAccount}</span>
+                                </button>
+                              )}
+
+                              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenPhotoMenuId(null);
+                                  setConfirmDeleteId(isConfirming ? null : item.id);
+                                }}
+                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>{t.deleteAccount}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {displayTitle && (
+                        <p className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-300 break-words">
+                          {displayTitle}
+                        </p>
+                      )}
+
+                      {item.note && (
+                        <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white break-words leading-snug whitespace-pre-wrap">
+                          {item.note}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Right Side: Gmail-style box — SADIYA (hides number) + Copy button below */}
+                    <div className="self-center flex flex-col items-center gap-2 p-2 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-slate-50/80 dark:bg-slate-950/60 shrink-0 min-w-[116px] max-w-[175px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedNumberIds((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }))
+                        }
+                        title={
+                          t.secondsShort === 'সে.'
+                            ? 'নাম্বার দেখুন / লুকান'
+                            : 'Show / Hide number'
+                        }
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200/90 dark:border-emerald-800/70 bg-white dark:bg-slate-900 text-xs sm:text-sm font-bold tracking-wider text-emerald-700 dark:text-emerald-400 transition-colors hover:border-emerald-400 dark:hover:border-emerald-600 cursor-pointer"
+                      >
+                        <span className="truncate font-mono">
+                          {isNumberRevealed ? numberVal : 'SADIYA'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleCopyNumber(item.id, numberVal)}
+                        className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold tracking-wide transition-all duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer ${
+                          isCopied
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white hover:border-emerald-600 dark:hover:bg-emerald-500 dark:hover:text-slate-950'
+                        }`}
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{t.copied}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>{t.secondsShort === 'সে.' ? 'কপি' : 'Copy'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isConfirming && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs">
+                      <span className="text-red-700 dark:text-red-200 font-medium">
+                        {t.mediaDeleteConfirm}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onDeleteProfileMedia(item.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                        >
+                          {t.confirmDelete}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200"
+                        >
+                          {t.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
             {filteredCategoryItems.map((item) => {
@@ -3389,6 +3612,124 @@ export function SecurityBackupView({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
               >
                 {savingPhotoEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{t.mediaApkSaveEditBtn}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit NUMBER Modal */}
+      {editingNumber && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs"
+          onClick={() => {
+            if (!savingNumberEdit) setEditingNumber(null);
+          }}
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveNumberEdit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Hash className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  {t.secondsShort === 'সে.' ? 'নাম্বার এডিট করুন' : 'Edit Number'}
+                </span>
+              </h3>
+              <button
+                type="button"
+                disabled={savingNumberEdit}
+                onClick={() => setEditingNumber(null)}
+                aria-label={t.close}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t.mediaNumberLabel}
+              </label>
+              <input
+                type="text"
+                value={editingNumber.numberValue}
+                disabled={savingNumberEdit}
+                onChange={(e) => {
+                  setEditingNumber((prev) =>
+                    prev ? { ...prev, numberValue: e.target.value } : prev
+                  );
+                  if (editNumberError) setEditNumberError('');
+                }}
+                placeholder={t.mediaNumberPlaceholder}
+                autoFocus
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t.mediaUploadTitleLabel}
+              </label>
+              <input
+                type="text"
+                value={editingNumber.title}
+                disabled={savingNumberEdit}
+                onChange={(e) =>
+                  setEditingNumber((prev) =>
+                    prev ? { ...prev, title: e.target.value } : prev
+                  )
+                }
+                placeholder={t.mediaTitlePlaceholder}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t.mediaUploadCaptionLabel}
+              </label>
+              <textarea
+                rows={3}
+                value={editingNumber.caption}
+                disabled={savingNumberEdit}
+                onChange={(e) =>
+                  setEditingNumber((prev) =>
+                    prev ? { ...prev, caption: e.target.value } : prev
+                  )
+                }
+                placeholder={t.mediaNotePlaceholder}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 resize-none"
+              />
+            </div>
+
+            {editNumberError && (
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{editNumberError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={savingNumberEdit}
+                onClick={() => setEditingNumber(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={savingNumberEdit}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+              >
+                {savingNumberEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{t.mediaApkSaveEditBtn}</span>
               </button>
             </div>
