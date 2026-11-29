@@ -35,15 +35,13 @@ import {
   sanitizeDocId,
 } from '../lib/firestoreVault';
 import { Translations } from '../lib/i18n';
+import { ReceivedSharePayload } from '../lib/shareTarget';
 import { compressImageForVault, fileToBase64DataUrl, optimize4kImageForVault } from '../lib/storage';
 import { ProfileMediaEntry, ProfileMediaKind } from '../types';
 
-interface IncomingSharedMedia {
-  files: File[];
-  title: string;
-  text: string;
+type IncomingSharedMedia = ReceivedSharePayload & {
   nonce: number;
-}
+};
 
 interface SecurityBackupViewProps {
   t: Translations;
@@ -346,25 +344,23 @@ export function SecurityBackupView({
     });
   };
 
-  useEffect(() => {
-    if (openAddNonce > 0) {
-      setUploadError('');
-      setNumberFormOpen(false);
-      setNumberThumbnailDataUrl(undefined);
-      clearPendingUpload();
-      setUploadPanelOpen(true);
-    }
-  }, [openAddNonce]);
-
-  useEffect(() => {
-    if (!incomingSharedMedia || incomingSharedMedia.files.length === 0) return;
-
-    const { files, title, text } = incomingSharedMedia;
+  const applyIncomingSharedMedia = (media: IncomingSharedMedia) => {
+    const { files, title, text, shareTriggered } = media;
     setUploadError('');
     setNumberFormOpen(false);
     setNumberThumbnailDataUrl(undefined);
     clearPendingUpload();
     setUploadPanelOpen(true);
+
+    if (files.length === 0) {
+      if (shareTriggered || title || text) {
+        setFilterKind('voice');
+        window.setTimeout(() => {
+          uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 80);
+      }
+      return;
+    }
 
     const oversized = files.some((file) => file.size > MAX_MEDIA_FILE_BYTES);
     if (oversized) {
@@ -386,7 +382,9 @@ export function SecurityBackupView({
     }
 
     const previewUrls =
-      detectedKind === 'photo' ? files.map((file) => URL.createObjectURL(file)) : [];
+      detectedKind === 'photo' || detectedKind === 'voice'
+        ? files.map((file) => URL.createObjectURL(file))
+        : [];
 
     setPendingUpload({
       kind: detectedKind,
@@ -397,17 +395,37 @@ export function SecurityBackupView({
         detectedKind === 'apk'
           ? 'WHATSAPP'
           : detectedKind === 'voice'
-          ? detectVoiceSourceHint(files, title, text)
+          ? detectVoiceSourceHint(files, title, text) || 'TELEGRAM'
           : undefined,
       previewUrls,
       thumbnailDataUrl: undefined,
     });
     setFilterKind(detectedKind);
-    onClearIncomingSharedMedia?.();
 
     window.setTimeout(() => {
       uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 80);
+  };
+
+  useEffect(() => {
+    if (openAddNonce > 0) {
+      setUploadError('');
+      setNumberFormOpen(false);
+      setNumberThumbnailDataUrl(undefined);
+      setUploadPanelOpen(true);
+      if (incomingSharedMedia && incomingSharedMedia.files.length > 0) {
+        applyIncomingSharedMedia(incomingSharedMedia);
+      } else if (incomingSharedMedia?.shareTriggered) {
+        setFilterKind('voice');
+      } else {
+        clearPendingUpload();
+      }
+    }
+  }, [openAddNonce]);
+
+  useEffect(() => {
+    if (!incomingSharedMedia) return;
+    applyIncomingSharedMedia(incomingSharedMedia);
   }, [incomingSharedMedia?.nonce]);
 
   useEffect(() => {
@@ -606,7 +624,7 @@ export function SecurityBackupView({
     clearPendingUpload();
     setUploadPanelOpen(true);
     const previewUrls =
-      kind === 'photo' || kind === 'screenshot'
+      kind === 'photo' || kind === 'screenshot' || kind === 'voice'
         ? files.map((file) => URL.createObjectURL(file))
         : kind === 'adult'
         ? files.map((file) => (isVideoUploadFile(file) ? '' : URL.createObjectURL(file)))
@@ -614,15 +632,102 @@ export function SecurityBackupView({
     setPendingUpload({
       kind,
       files,
-      title: '',
-      caption: '',
-      category: kind === 'apk' ? 'WHATSAPP' : undefined,
+      title: incomingSharedMedia?.title?.trim() || '',
+      caption: incomingSharedMedia?.text?.trim() || '',
+      category:
+        kind === 'apk'
+          ? 'WHATSAPP'
+          : kind === 'voice'
+          ? incomingSharedMedia
+            ? detectVoiceSourceHint(files, incomingSharedMedia.title, incomingSharedMedia.text) ||
+              'TELEGRAM'
+            : undefined
+          : undefined,
       previewUrls,
       thumbnailDataUrl: undefined,
     });
     window.setTimeout(() => {
       uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
+  };
+
+  const handleAutoPasteVoiceFromClipboard = async () => {
+    setUploadError('');
+    if (incomingSharedMedia && incomingSharedMedia.files.length > 0) {
+      applyIncomingSharedMedia(incomingSharedMedia);
+      return;
+    }
+
+    const clipboardObj = navigator.clipboard as Clipboard & {
+      read?: () => Promise<ClipboardItem[]>;
+    };
+
+    try {
+      if (typeof clipboardObj?.read === 'function') {
+        const items = await clipboardObj.read();
+        const extractedFiles: File[] = [];
+        let pastedText = '';
+
+        for (const item of items) {
+          for (const type of item.types) {
+            if (
+              type.startsWith('audio/') ||
+              type === 'application/ogg' ||
+              type.startsWith('video/') ||
+              type.startsWith('image/')
+            ) {
+              const blob = await item.getType(type);
+              if (blob.size > 0) {
+                const ext = type.startsWith('audio/')
+                  ? getAudioExtensionFromMime(type)
+                  : type.startsWith('image/')
+                  ? '.png'
+                  : '.mp4';
+                extractedFiles.push(
+                  new File([blob], `pasted-voice-${Date.now()}${ext}`, {
+                    type: blob.type || type,
+                    lastModified: Date.now(),
+                  })
+                );
+              }
+            } else if (type === 'text/plain' && !pastedText) {
+              const txtBlob = await item.getType(type);
+              pastedText = (await txtBlob.text()).trim();
+            }
+          }
+        }
+
+        if (extractedFiles.length > 0) {
+          applyIncomingSharedMedia({
+            files: extractedFiles,
+            title: incomingSharedMedia?.title || '',
+            text: pastedText || incomingSharedMedia?.text || '',
+            shareTriggered: true,
+            createdAt: Date.now(),
+            nonce: Date.now(),
+          });
+          return;
+        }
+      }
+    } catch {
+      // Clipboard binary read permission denied or unsupported; try text fallback
+    }
+
+    try {
+      const clipText = (await navigator.clipboard?.readText?.())?.trim() || '';
+      if (clipText) {
+        setUploadError(
+          'ক্লিপবোর্ডে শুধু লেখা পাওয়া গেছে। Telegram ভয়েজ ফাইলের জন্য নিচের "Telegram / ফাইল থেকে ভয়েজ বাছাই করুন" বাটনে ট্যাপ করুন।'
+        );
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    setUploadError(
+      'ক্লিপবোর্ডে কোনো ভয়েজ ফাইল নেই। নিচের "ভয়েজ ফাইল বাছাই করুন" বাটনে ট্যাপ করে Telegram/ফাইল থেকে ভয়েজ দিন।'
+    );
   };
 
   const handleAppendMorePhotos = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -810,8 +915,16 @@ export function SecurityBackupView({
         } else if (isImageLike && resolvedMimeType === 'image/webp') {
           const stem = file.name.replace(/\.[^.]+$/, '') || `${kind}-${now}`;
           resolvedFileName = `${stem}.webp`.slice(0, 200);
+        } else if (kind === 'voice') {
+          const cleanVoiceName = file.name.trim() || `voice-${now}`;
+          const ext = getAudioExtensionFromMime(resolvedMimeType);
+          resolvedFileName = (
+            /\.[a-z0-9]{2,5}$/i.test(cleanVoiceName)
+              ? cleanVoiceName
+              : `${cleanVoiceName}${ext}`
+          ).slice(0, 200);
         } else {
-          resolvedFileName = file.name.slice(0, 200);
+          resolvedFileName = (file.name || `${kind}-${now}`).slice(0, 200);
         }
 
         const resolvedCategory =
@@ -856,6 +969,7 @@ export function SecurityBackupView({
       }
 
       clearPendingUpload();
+      onClearIncomingSharedMedia?.();
       if (kind === 'adult') {
         setSexUnlocked(true);
       }
@@ -1302,6 +1416,44 @@ export function SecurityBackupView({
 
   return (
     <div className="space-y-6">
+      {!uploadPanelOpen && incomingSharedMedia && (
+        <div className="p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/90 dark:bg-indigo-950/50 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-indigo-950 dark:text-indigo-100 truncate">
+                {incomingSharedMedia.files.length > 0
+                  ? `শেয়ার করা ভয়েজ রেডি: ${incomingSharedMedia.files[0]?.name}`
+                  : 'শেয়ার থেকে XP - 4 VOICE খোলা আছে'}
+              </p>
+              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 truncate">
+                ট্যাপ করে অটো-পেস্ট করুন, টাইটেল দিয়ে পোস্ট করুন
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => applyIncomingSharedMedia(incomingSharedMedia)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>অটো-পেস্ট ও খুলুন</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onClearIncomingSharedMedia?.()}
+              aria-label={t.close}
+              className="p-1.5 rounded-lg text-indigo-500 hover:text-indigo-800 dark:hover:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Upload Panel (shown exclusively via Hamburger Menu -> XP - 4) */}
       {uploadPanelOpen && (
         <section
@@ -1433,6 +1585,70 @@ export function SecurityBackupView({
                 />
               </label>
           </div>
+
+          {incomingSharedMedia && !pendingUpload && (
+            <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/40 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <Mic className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-bold text-indigo-950 dark:text-indigo-100">
+                      {incomingSharedMedia.files.length > 0
+                        ? 'শেয়ার করা ভয়েজ পাওয়া গেছে!'
+                        : 'XP - 4 VOICE অ্যাড ও অটো-পেস্ট'}
+                    </p>
+                    <p className="text-[11px] text-indigo-700 dark:text-indigo-300 truncate">
+                      {incomingSharedMedia.files.length > 0
+                        ? `${incomingSharedMedia.files[0]?.name} (${formatFileSize(
+                            incomingSharedMedia.files.reduce((s, f) => s + f.size, 0)
+                          )})`
+                        : 'নিচের অটো-পেস্ট বাটনে ট্যাপ করুন অথবা Telegram/ফাইল থেকে ভয়েজ বাছাই করে পোস্ট করুন'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onClearIncomingSharedMedia?.()}
+                  aria-label={t.close}
+                  className="p-1.5 rounded-lg text-indigo-500 hover:text-indigo-800 dark:hover:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleAutoPasteVoiceFromClipboard();
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>
+                    {incomingSharedMedia.files.length > 0
+                      ? 'ট্যাপ করে অটো-পেস্ট করুন'
+                      : 'অটো-পেস্ট করুন (Auto-Paste)'}
+                  </span>
+                </button>
+
+                <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer transition-colors">
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>ভয়েজ ফাইল বাছাই করুন</span>
+                  <input
+                    type="file"
+                    accept={VOICE_ACCEPT}
+                    multiple
+                    disabled={uploading}
+                    onChange={(e) => handleSelectFilesForComposer(e, 'voice')}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
 
           {pendingUpload && (
             <form
@@ -1568,6 +1784,23 @@ export function SecurityBackupView({
                       )}
                     </p>
                   </div>
+                </div>
+              )}
+
+              {pendingUpload.kind === 'voice' && pendingUpload.previewUrls[0] && (
+                <div className="rounded-lg border border-indigo-200/80 dark:border-indigo-800/70 bg-white dark:bg-slate-900 p-2.5 space-y-1.5">
+                  {incomingSharedMedia && (
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>ভয়েজ অটো-পেস্ট হয়েছে — টাইটেল লিখে পোস্ট করুন</span>
+                    </div>
+                  )}
+                  <audio
+                    src={pendingUpload.previewUrls[0]}
+                    controls
+                    preload="metadata"
+                    className="w-full h-10"
+                  />
                 </div>
               )}
 
@@ -1732,8 +1965,10 @@ export function SecurityBackupView({
                     pendingUpload.kind === 'screenshot' ||
                     pendingUpload.kind === 'adult'
                       ? `${t.mediaPostBtn} (${pendingUpload.files.length})`
-                      : pendingUpload.kind === 'voice' && pendingUpload.files.length > 1
-                      ? `${t.mediaConfirmUploadBtn} (${pendingUpload.files.length})`
+                      : pendingUpload.kind === 'voice'
+                      ? pendingUpload.files.length > 1
+                        ? `${t.mediaPostBtn} (${pendingUpload.files.length})`
+                        : t.mediaPostBtn
                       : t.mediaConfirmUploadBtn}
                   </span>
                 </button>

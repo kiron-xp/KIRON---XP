@@ -9,6 +9,7 @@ export interface StoredSharePayload {
   files: StoredShareFile[];
   title: string;
   text: string;
+  shareTriggered?: boolean;
   createdAt: number;
 }
 
@@ -16,11 +17,14 @@ export interface ReceivedSharePayload {
   files: File[];
   title: string;
   text: string;
+  shareTriggered: boolean;
+  createdAt: number;
 }
 
 const SHARE_DB_NAME = 'kiron-xp-share-target';
 const SHARE_STORE_NAME = 'pending';
 const SHARE_LATEST_KEY = 'latest';
+const MAX_PENDING_AGE_MS = 6 * 60 * 60 * 1000;
 
 function openShareDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -36,7 +40,25 @@ function openShareDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function consumePendingShareTargetFiles(): Promise<ReceivedSharePayload | null> {
+export async function clearPendingShareTarget(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openShareDb();
+    await new Promise<void>((resolve) => {
+      const tx = db!.transaction(SHARE_STORE_NAME, 'readwrite');
+      tx.objectStore(SHARE_STORE_NAME).delete(SHARE_LATEST_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore cleanup error
+  } finally {
+    db?.close();
+  }
+}
+
+export async function peekPendingShareTarget(): Promise<ReceivedSharePayload | null> {
   if (typeof indexedDB === 'undefined') return null;
   let db: IDBDatabase | null = null;
   try {
@@ -49,20 +71,22 @@ export async function consumePendingShareTargetFiles(): Promise<ReceivedSharePay
       req.onerror = () => reject(req.error);
     });
 
-    if (!record || !Array.isArray(record.files) || record.files.length === 0) {
+    if (!record) return null;
+    if (record.createdAt && Date.now() - record.createdAt > MAX_PENDING_AGE_MS) {
+      await clearPendingShareTarget();
       return null;
     }
 
-    await new Promise<void>((resolve) => {
-      const tx = db!.transaction(SHARE_STORE_NAME, 'readwrite');
-      tx.objectStore(SHARE_STORE_NAME).delete(SHARE_LATEST_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    const storedFiles = Array.isArray(record.files) ? record.files : [];
+    const hasFiles = storedFiles.length > 0;
+    const hasMeta = Boolean(record.shareTriggered || record.title || record.text);
+    if (!hasFiles && !hasMeta) {
+      return null;
+    }
 
-    const files = record.files.map(
+    const files = storedFiles.map(
       (item) =>
-        new File([item.buffer], item.name || 'shared-file', {
+        new File([item.buffer], item.name || 'telegram-voice.ogg', {
           type: item.type || '',
           lastModified: item.lastModified || Date.now(),
         })
@@ -72,10 +96,20 @@ export async function consumePendingShareTargetFiles(): Promise<ReceivedSharePay
       files,
       title: record.title || '',
       text: record.text || '',
+      shareTriggered: Boolean(record.shareTriggered || hasFiles),
+      createdAt: record.createdAt || Date.now(),
     };
   } catch {
     return null;
   } finally {
     db?.close();
   }
+}
+
+export async function consumePendingShareTargetFiles(): Promise<ReceivedSharePayload | null> {
+  const payload = await peekPendingShareTarget();
+  if (payload) {
+    await clearPendingShareTarget();
+  }
+  return payload;
 }

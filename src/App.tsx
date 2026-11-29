@@ -26,7 +26,11 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SecurityBackupView } from './components/SecurityBackupView';
 import { SiteSettingsView } from './components/SiteSettingsView';
 import { VaultView } from './components/VaultView';
-import { consumePendingShareTargetFiles } from './lib/shareTarget';
+import {
+  clearPendingShareTarget,
+  peekPendingShareTarget,
+  ReceivedSharePayload,
+} from './lib/shareTarget';
 import {
   deleteAccountDoc,
   deleteEmailDoc,
@@ -116,12 +120,9 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
-  const [pendingSharedMedia, setPendingSharedMedia] = useState<{
-    files: File[];
-    title: string;
-    text: string;
-    nonce: number;
-  } | null>(null);
+  const [pendingSharedMedia, setPendingSharedMedia] = useState<
+    (ReceivedSharePayload & { nonce: number }) | null
+  >(null);
   const quotaNoticeShownRef = useRef(false);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
@@ -275,21 +276,41 @@ export default function App() {
     let active = true;
 
     const checkIncomingShare = async () => {
-      const payload = await consumePendingShareTargetFiles();
-      if (!active) return;
-
-      if (window.location.search.includes('shared=1')) {
+      const fromSharedQuery = window.location.search.includes('shared=1');
+      if (fromSharedQuery) {
+        sessionStorage.setItem('kiron_share_landing', '1');
         const cleanUrl = `${window.location.pathname}${window.location.hash}`;
         window.history.replaceState(null, '', cleanUrl);
       }
 
-      if (payload && payload.files.length > 0) {
-        setPendingSharedMedia({
-          files: payload.files,
-          title: payload.title,
-          text: payload.text,
-          nonce: Date.now(),
+      const payload = await peekPendingShareTarget();
+      if (!active) return;
+
+      if (payload) {
+        setPendingSharedMedia((prev) => {
+          if (
+            prev &&
+            prev.createdAt === payload.createdAt &&
+            prev.files.length === payload.files.length
+          ) {
+            return prev;
+          }
+          return {
+            ...payload,
+            nonce: payload.createdAt || Date.now(),
+          };
         });
+      } else if (fromSharedQuery || sessionStorage.getItem('kiron_share_landing') === '1') {
+        setPendingSharedMedia((prev) =>
+          prev ?? {
+            files: [],
+            title: '',
+            text: '',
+            shareTriggered: true,
+            createdAt: Date.now(),
+            nonce: Date.now(),
+          }
+        );
       }
     };
 
@@ -333,6 +354,12 @@ export default function App() {
       setActiveTab('security');
     }
   }, [siteUnlocked, isLocked, pendingSharedMedia]);
+
+  const handleClearIncomingSharedMedia = () => {
+    sessionStorage.removeItem('kiron_share_landing');
+    setPendingSharedMedia(null);
+    void clearPendingShareTarget();
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -948,7 +975,7 @@ export default function App() {
               openAddNonce={mediaAddNonce}
               quotaExceeded={firestoreQuotaExceeded}
               incomingSharedMedia={pendingSharedMedia}
-              onClearIncomingSharedMedia={() => setPendingSharedMedia(null)}
+              onClearIncomingSharedMedia={handleClearIncomingSharedMedia}
               onAddProfileMedia={handleAddProfileMedia}
               onUpdateProfileMedia={handleUpdateProfileMedia}
               onDeleteProfileMedia={handleDeleteProfileMedia}

@@ -53,6 +53,7 @@ async function saveSharedPayload(payload: {
   files: Array<{ name: string; type: string; lastModified: number; buffer: ArrayBuffer }>;
   title: string;
   text: string;
+  shareTriggered: boolean;
   createdAt: number;
 }): Promise<void> {
   const db = await openShareDb();
@@ -69,7 +70,9 @@ async function saveSharedPayload(payload: {
 }
 
 cleanupOutdatedCaches();
-precacheAndRoute((self as unknown as SWScope).__WB_MANIFEST);
+precacheAndRoute((self as unknown as SWScope).__WB_MANIFEST, {
+  ignoreURLParametersMatching: [/^shared$/],
+});
 
 sw.addEventListener('install', () => {
   void sw.skipWaiting();
@@ -84,14 +87,22 @@ sw.addEventListener('fetch', (event) => {
   if (event.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
     event.respondWith(
       (async () => {
+        let title = '';
+        let text = '';
+        const collectedFiles: Array<{
+          name: string;
+          type: string;
+          lastModified: number;
+          buffer: ArrayBuffer;
+        }> = [];
+
         try {
           const formData = await event.request.formData();
-          const collectedFiles: Array<{
-            name: string;
-            type: string;
-            lastModified: number;
-            buffer: ArrayBuffer;
-          }> = [];
+          title = String(formData.get('title') || '').trim();
+          text = [formData.get('text'), formData.get('url')]
+            .map((v) => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean)
+            .join('\n');
 
           const explicitMedia = formData.getAll('media');
           const candidates: FormDataEntryValue[] =
@@ -100,39 +111,45 @@ sw.addEventListener('fetch', (event) => {
               : Array.from(formData.entries()).map(([, value]) => value);
 
           for (const entry of candidates) {
-            if (entry instanceof File && entry.size > 0) {
-              const buffer = await entry.arrayBuffer();
-              collectedFiles.push({
-                name: entry.name || 'shared-voice',
-                type: entry.type || '',
-                lastModified: entry.lastModified || Date.now(),
-                buffer,
-              });
-            }
-          }
-
-          if (collectedFiles.length > 0) {
-            const title = String(formData.get('title') || '').trim();
-            const textParts = [formData.get('text'), formData.get('url')]
-              .map((v) => (typeof v === 'string' ? v.trim() : ''))
-              .filter(Boolean);
-            await saveSharedPayload({
-              files: collectedFiles,
-              title,
-              text: textParts.join('\n'),
-              createdAt: Date.now(),
-            });
-
-            const openClients = await sw.clients.matchAll({
-              type: 'window',
-              includeUncontrolled: true,
-            });
-            for (const client of openClients) {
-              client.postMessage({ type: 'KIRON_SHARE_RECEIVED' });
+            if (
+              entry &&
+              typeof entry !== 'string' &&
+              typeof (entry as Blob).arrayBuffer === 'function'
+            ) {
+              const blob = entry as Blob & { name?: string; lastModified?: number };
+              if (blob.size > 0) {
+                const buffer = await blob.arrayBuffer();
+                collectedFiles.push({
+                  name: blob.name || 'telegram-voice.ogg',
+                  type: blob.type || '',
+                  lastModified: typeof blob.lastModified === 'number' ? blob.lastModified : Date.now(),
+                  buffer,
+                });
+              }
             }
           }
         } catch {
-          // Ignore malformed share payloads and still open the app cleanly
+          // Even if multipart parsing fails, still record trigger so XP - 4 Voice opens
+        }
+
+        try {
+          await saveSharedPayload({
+            files: collectedFiles,
+            title,
+            text,
+            shareTriggered: true,
+            createdAt: Date.now(),
+          });
+
+          const openClients = await sw.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true,
+          });
+          for (const client of openClients) {
+            client.postMessage({ type: 'KIRON_SHARE_RECEIVED' });
+          }
+        } catch {
+          // Ignore IDB write error and redirect safely
         }
 
         const redirectUrl = new URL('./?shared=1', sw.registration.scope).toString();
