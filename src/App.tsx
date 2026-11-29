@@ -43,6 +43,7 @@ import {
   upsertNoteDoc,
 } from './lib/firestoreVault';
 import { getTranslations } from './lib/i18n';
+import { loadCachedProfileMedia, saveCachedProfileMedia } from './lib/mediaCache';
 import {
   compressImageForVault,
   createInitialVault,
@@ -112,15 +113,48 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const quotaNoticeShownRef = useRef(false);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
 
   const t = getTranslations(lang);
 
+  const notifyQuotaExceeded = () => {
+    setFirestoreQuotaExceeded(true);
+    if (quotaNoticeShownRef.current) return;
+    quotaNoticeShownRef.current = true;
+    const msg =
+      lang === 'en'
+        ? 'Firestore daily quota exceeded. Showing cached data until tomorrow.'
+        : 'Firestore-এর দৈনিক ফ্রি কোটা শেষ। আগামীকাল রিসেট না হওয়া পর্যন্ত ক্যাশ করা ডেটা দেখাচ্ছে।';
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  };
+
   useEffect(() => {
-    const unsubscribe = subscribeToSiteEntryConfig((next) => {
-      setSiteConfig(next);
+    let active = true;
+    void loadCachedProfileMedia().then((cached) => {
+      if (!active || cached.length === 0) return;
+      setVault((prev) => {
+        if ((prev.profileMedia?.length ?? 0) > 0) return prev;
+        return { ...prev, profileMedia: dedupeById(cached) };
+      });
     });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToSiteEntryConfig(
+      (next) => {
+        setSiteConfig(next);
+      },
+      notifyQuotaExceeded
+    );
     return () => unsubscribe();
   }, []);
 
@@ -175,12 +209,16 @@ export default function App() {
         }));
       },
       onProfileMedia: (profileMedia) => {
+        const deduped = dedupeById(profileMedia);
+        setFirestoreQuotaExceeded(false);
+        void saveCachedProfileMedia(deduped);
         setVault((prev) => ({
           ...prev,
-          profileMedia: dedupeById(profileMedia),
+          profileMedia: deduped,
           updatedAt: Date.now(),
         }));
       },
+      onQuotaExceeded: notifyQuotaExceeded,
     });
 
     return () => {
@@ -463,11 +501,15 @@ export default function App() {
     onProgress?: (pct: number) => void
   ) => {
     const saved = await saveProfileMediaDoc(entry, onProgress);
-    setVault((prev) => ({
-      ...prev,
-      profileMedia: dedupeById([saved, ...(prev.profileMedia ?? [])]),
-      updatedAt: Date.now(),
-    }));
+    setVault((prev) => {
+      const nextMedia = dedupeById([saved, ...(prev.profileMedia ?? [])]);
+      void saveCachedProfileMedia(nextMedia);
+      return {
+        ...prev,
+        profileMedia: nextMedia,
+        updatedAt: Date.now(),
+      };
+    });
     showToast(t.mediaSavedToast);
   };
 
@@ -476,22 +518,30 @@ export default function App() {
     options?: { newFilePicked?: boolean; onProgress?: (pct: number) => void }
   ) => {
     const saved = await updateProfileMediaDoc(entry, options);
-    setVault((prev) => ({
-      ...prev,
-      profileMedia: (prev.profileMedia ?? []).map((item) =>
+    setVault((prev) => {
+      const nextMedia = (prev.profileMedia ?? []).map((item) =>
         item.id === saved.id ? saved : item
-      ),
-      updatedAt: Date.now(),
-    }));
+      );
+      void saveCachedProfileMedia(nextMedia);
+      return {
+        ...prev,
+        profileMedia: nextMedia,
+        updatedAt: Date.now(),
+      };
+    });
     showToast(t.mediaSavedToast);
   };
 
   const handleDeleteProfileMedia = async (id: string) => {
-    setVault((prev) => ({
-      ...prev,
-      profileMedia: (prev.profileMedia ?? []).filter((item) => item.id !== id),
-      updatedAt: Date.now(),
-    }));
+    setVault((prev) => {
+      const nextMedia = (prev.profileMedia ?? []).filter((item) => item.id !== id);
+      void saveCachedProfileMedia(nextMedia);
+      return {
+        ...prev,
+        profileMedia: nextMedia,
+        updatedAt: Date.now(),
+      };
+    });
     try {
       await deleteProfileMediaDoc(id);
     } catch (err) {
@@ -820,6 +870,7 @@ export default function App() {
               t={t}
               profileMedia={vault.profileMedia ?? []}
               openAddNonce={mediaAddNonce}
+              quotaExceeded={firestoreQuotaExceeded}
               onAddProfileMedia={handleAddProfileMedia}
               onUpdateProfileMedia={handleUpdateProfileMedia}
               onDeleteProfileMedia={handleDeleteProfileMedia}

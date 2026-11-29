@@ -25,6 +25,7 @@ import {
   VaultData,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { deleteCachedMediaBlob, loadCachedMediaBlob, saveCachedMediaBlob } from './mediaCache';
 
 const ACCOUNTS_PATH = 'accounts';
 const EMAILS_PATH = 'emails';
@@ -88,7 +89,7 @@ function cacheSiteEntryConfig(config: SiteEntryConfig): void {
 }
 
 const VALID_COLORS: NoteColor[] = ['default', 'emerald', 'amber', 'sky', 'rose', 'violet'];
-const VALID_MEDIA_KINDS: ProfileMediaKind[] = ['photo', 'screenshot', 'video', 'number', 'apk'];
+const VALID_MEDIA_KINDS: ProfileMediaKind[] = ['photo', 'screenshot', 'video', 'number', 'apk', 'adult'];
 const CHUNK_CHAR_SIZE = 760000;
 const INLINE_MEDIA_MAX_CHARS = 680000;
 export const MAX_MEDIA_CHUNKS = 200;
@@ -489,13 +490,16 @@ export async function saveProfileMediaDoc(
     }
 
     const parentPayload = cleanProfileMediaPayload({ ...entry, id: docId }, '', totalChunks);
-    const parentWrite = setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload);
+    await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload);
     onProgress?.(12);
+
+    const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
+    void saveCachedMediaBlob(docId, blobForCache);
 
     const CHUNK_BATCH = 24;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
       const batchEnd = Math.min(totalChunks, start + CHUNK_BATCH);
-      const writes: Promise<void>[] = start === 0 ? [parentWrite] : [];
+      const writes: Promise<void>[] = [];
       for (let i = start; i < batchEnd; i += 1) {
         const slice = rawData.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
         const chunkId = `chunk-${i}`;
@@ -539,7 +543,10 @@ function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
-export async function loadProfileMediaObjectUrl(entry: ProfileMediaEntry): Promise<string> {
+export async function loadProfileMediaObjectUrl(
+  entry: ProfileMediaEntry,
+  options?: { cacheOnly?: boolean }
+): Promise<string> {
   const docId = sanitizeDocId(entry.id);
   const cached = mediaObjectUrlCache.get(docId);
   if (cached) {
@@ -549,6 +556,17 @@ export async function loadProfileMediaObjectUrl(entry: ProfileMediaEntry): Promi
   let fullDataUrl = entry.dataUrl ?? '';
 
   if (!fullDataUrl && entry.chunkCount > 0) {
+    const cachedBlob = await loadCachedMediaBlob(docId);
+    if (cachedBlob) {
+      const objectUrl = URL.createObjectURL(cachedBlob);
+      mediaObjectUrlCache.set(docId, objectUrl);
+      return objectUrl;
+    }
+
+    if (options?.cacheOnly) {
+      throw new Error('CACHE_MISS');
+    }
+
     try {
       const snap = await getDocs(
         query(
@@ -563,6 +581,9 @@ export async function loadProfileMediaObjectUrl(entry: ProfileMediaEntry): Promi
         .map((c) => c.data);
       fullDataUrl = parts.join('');
     } catch (error) {
+      if (isQuotaExceededError(error)) {
+        throw new Error('QUOTA_EXCEEDED');
+      }
       handleFirestoreError(error, OperationType.LIST, `${PROFILE_MEDIA_PATH}/${docId}/chunks`);
     }
   }
@@ -572,6 +593,9 @@ export async function loadProfileMediaObjectUrl(entry: ProfileMediaEntry): Promi
   }
 
   const blob = dataUrlToBlob(fullDataUrl, entry.mimeType || 'application/octet-stream');
+  if (entry.chunkCount > 0) {
+    void saveCachedMediaBlob(docId, blob);
+  }
   const objectUrl = URL.createObjectURL(blob);
   mediaObjectUrlCache.set(docId, objectUrl);
   return objectUrl;
@@ -586,6 +610,7 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
     URL.revokeObjectURL(cached);
   }
   mediaObjectUrlCache.delete(docId);
+  void deleteCachedMediaBlob(docId);
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
   try {
     const chunkSnap = await getDocs(
@@ -616,6 +641,7 @@ export async function updateProfileMediaDoc(
       URL.revokeObjectURL(cached);
     }
     mediaObjectUrlCache.delete(docId);
+    void deleteCachedMediaBlob(docId);
     try {
       const chunkSnap = await getDocs(
         query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
@@ -730,6 +756,20 @@ export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Pr
   }
 }
 
+function isQuotaExceededError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('RESOURCE_EXHAUSTED')
+  );
+}
+
 export interface SharedVaultCallbacks {
   onAccounts: (accounts: AccountEntry[]) => void;
   onEmails: (emails: EmailEntry[]) => void;
@@ -737,9 +777,19 @@ export interface SharedVaultCallbacks {
   onSheets: (sheets: SheetEntry[]) => void;
   onRecoveryCodes: (codes: RecoveryCode[]) => void;
   onProfileMedia?: (items: ProfileMediaEntry[]) => void;
+  onQuotaExceeded?: () => void;
 }
 
 export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubscribe {
+  const handleListenerError = (error: unknown, path: string) => {
+    if (isQuotaExceededError(error)) {
+      console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached data.`);
+      callbacks.onQuotaExceeded?.();
+      return;
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  };
+
   const unsubAccounts = onSnapshot(
     query(collection(db, ACCOUNTS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
     (snapshot) => {
@@ -752,7 +802,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       callbacks.onAccounts(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, ACCOUNTS_PATH);
+      handleListenerError(error, ACCOUNTS_PATH);
     }
   );
 
@@ -763,7 +813,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       callbacks.onEmails(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, EMAILS_PATH);
+      handleListenerError(error, EMAILS_PATH);
     }
   );
 
@@ -774,7 +824,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       callbacks.onNotes(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, NOTES_PATH);
+      handleListenerError(error, NOTES_PATH);
     }
   );
 
@@ -787,7 +837,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       callbacks.onSheets(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, SHEETS_PATH);
+      handleListenerError(error, SHEETS_PATH);
     }
   );
 
@@ -800,7 +850,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, RECOVERY_PATH);
+      handleListenerError(error, RECOVERY_PATH);
     }
   );
 
@@ -817,7 +867,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, PROFILE_MEDIA_PATH);
+      handleListenerError(error, PROFILE_MEDIA_PATH);
     }
   );
 
@@ -936,7 +986,8 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
 }
 
 export function subscribeToSiteEntryConfig(
-  onConfig: (config: SiteEntryConfig) => void
+  onConfig: (config: SiteEntryConfig) => void,
+  onQuotaExceeded?: () => void
 ): Unsubscribe {
   return onSnapshot(
     doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID),
@@ -952,7 +1003,13 @@ export function subscribeToSiteEntryConfig(
       onConfig(next);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`);
+      const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
+      if (isQuotaExceededError(error)) {
+        console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached site config.`);
+        onQuotaExceeded?.();
+        return;
+      }
+      handleFirestoreError(error, OperationType.GET, path);
     }
   );
 }

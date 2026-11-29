@@ -7,14 +7,19 @@ import {
   Copy,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   Film,
+  Flame,
   Hash,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Maximize2,
   Package,
   Play,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   Upload,
@@ -35,6 +40,7 @@ interface SecurityBackupViewProps {
   t: Translations;
   profileMedia: ProfileMediaEntry[];
   openAddNonce?: number;
+  quotaExceeded?: boolean;
   onAddProfileMedia: (
     entry: ProfileMediaEntry,
     onProgress?: (pct: number) => void
@@ -47,13 +53,24 @@ interface SecurityBackupViewProps {
 }
 
 interface PendingMediaUpload {
-  kind: 'photo' | 'screenshot' | 'video' | 'apk';
+  kind: 'photo' | 'screenshot' | 'video' | 'apk' | 'adult';
   files: File[];
   title: string;
   caption: string;
   category?: string;
   previewUrls: string[];
   thumbnailDataUrl?: string;
+}
+
+function isVideoUploadFile(file: File): boolean {
+  return (
+    file.type.startsWith('video/') ||
+    /\.(mp4|mov|webm|mkv|avi|3gp|m4v)$/i.test(file.name)
+  );
+}
+
+function isVideoMediaEntry(entry: ProfileMediaEntry): boolean {
+  return Boolean(entry.mimeType?.toLowerCase().startsWith('video/'));
 }
 
 const APK_CATEGORIES = [
@@ -120,6 +137,7 @@ export function SecurityBackupView({
   t,
   profileMedia,
   openAddNonce = 0,
+  quotaExceeded = false,
   onAddProfileMedia,
   onUpdateProfileMedia,
   onDeleteProfileMedia,
@@ -127,7 +145,7 @@ export function SecurityBackupView({
   // Gallery & Media Vault state (upload panel opened via XP - 4 menu)
   const [uploadPanelOpen, setUploadPanelOpen] = useState(false);
   const [filterKind, setFilterKind] = useState<ProfileMediaKind>('apk');
-  const [selectedApkCategory, setSelectedApkCategory] = useState<string>('ALL');
+  const [mediaSearchQuery, setMediaSearchQuery] = useState('');
   const [pendingUpload, setPendingUpload] = useState<PendingMediaUpload | null>(null);
   const [numberFormOpen, setNumberFormOpen] = useState(false);
   const [numberValue, setNumberValue] = useState('');
@@ -139,6 +157,15 @@ export function SecurityBackupView({
   const [uploadError, setUploadError] = useState('');
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   const [revealedApkIds, setRevealedApkIds] = useState<Record<string, boolean>>({});
+  const [hiddenAdultIds, setHiddenAdultIds] = useState<Record<string, boolean>>({});
+  const toggleAdultHidden = (key: string) =>
+    setHiddenAdultIds((prev) => ({ ...prev, [key]: !prev[key] }));
+  const [sexUnlocked, setSexUnlocked] = useState(false);
+  const [sexPasswordModalOpen, setSexPasswordModalOpen] = useState(false);
+  const [sexPasswordInput, setSexPasswordInput] = useState('');
+  const [sexPasswordError, setSexPasswordError] = useState(false);
+  const [sexUnlockPurpose, setSexUnlockPurpose] = useState<'tab' | 'upload'>('tab');
+  const sexFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [copiedMediaId, setCopiedMediaId] = useState<string | null>(null);
   const [openApkMenuId, setOpenApkMenuId] = useState<string | null>(null);
@@ -181,6 +208,7 @@ export function SecurityBackupView({
       if (e.key === 'Escape') {
         setOpenApkMenuId(null);
         setOpenPhotoMenuId(null);
+        setSexPasswordModalOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -233,23 +261,7 @@ export function SecurityBackupView({
     };
   }, []);
 
-  const counts = useMemo(() => {
-    let photo = 0;
-    let screenshot = 0;
-    let video = 0;
-    let number = 0;
-    let apk = 0;
-    for (const item of profileMedia) {
-      if (item.kind === 'photo') photo += 1;
-      else if (item.kind === 'screenshot') screenshot += 1;
-      else if (item.kind === 'video') video += 1;
-      else if (item.kind === 'number') number += 1;
-      else if (item.kind === 'apk') apk += 1;
-    }
-    return { photo, screenshot, video, number, apk };
-  }, [profileMedia]);
-
-  // Strictly isolated per-category list: PHOTO, VIDEO, KIRON, NUMBER, APK never mix together
+  // Strictly isolated per-category list: PHOTO, VIDEO, KIRON, NUMBER, APK, 18+ never mix together
   const categoryItems = useMemo(() => {
     const seen = new Set<string>();
     const list: ProfileMediaEntry[] = [];
@@ -262,24 +274,18 @@ export function SecurityBackupView({
     return list.sort((a, b) => b.createdAt - a.createdAt);
   }, [profileMedia, filterKind]);
 
-  const apkCategoryCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const item of categoryItems) {
-      if (item.kind !== 'apk') continue;
-      const cat = item.category?.trim();
-      if (cat) {
-        map.set(cat, (map.get(cat) ?? 0) + 1);
-      }
-    }
-    return Array.from(map.entries());
-  }, [categoryItems]);
+  const matchesMediaQuery = (item: ProfileMediaEntry, rawQ: string): boolean => {
+    const q = rawQ.trim().toLowerCase();
+    if (!q) return true;
+    return [item.title, item.category, item.fileName, item.note, item.numberValue]
+      .filter(Boolean)
+      .some((field) => String(field).toLowerCase().includes(q));
+  };
 
-  const visibleApkItems = useMemo(() => {
-    if (filterKind !== 'apk' || selectedApkCategory === 'ALL') {
-      return categoryItems;
-    }
-    return categoryItems.filter((item) => item.category === selectedApkCategory);
-  }, [categoryItems, filterKind, selectedApkCategory]);
+  const filteredCategoryItems = useMemo(() => {
+    if (!mediaSearchQuery.trim()) return categoryItems;
+    return categoryItems.filter((item) => matchesMediaQuery(item, mediaSearchQuery));
+  }, [categoryItems, mediaSearchQuery]);
 
   // Group multi-photo posts (post:<groupId>) while keeping single photos as 1-item posts
   const photoPosts = useMemo(() => {
@@ -304,10 +310,74 @@ export function SecurityBackupView({
           note: first.note?.trim() || '',
         };
       })
+      .filter(
+        (post) =>
+          !mediaSearchQuery.trim() ||
+          post.items.some((item) => matchesMediaQuery(item, mediaSearchQuery))
+      )
       .sort((a, b) => b.createdAt - a.createdAt);
-  }, [categoryItems, filterKind]);
+  }, [categoryItems, filterKind, mediaSearchQuery]);
 
-  // Auto-load chunked photos & videos in active category (skip APK chunks until user taps Download)
+  // Mixed SEX feed supporting both grouped 4K photos and HD videos
+  const adultFeedItems = useMemo(() => {
+    if (filterKind !== 'adult') return [];
+    const photoGroups = new Map<string, ProfileMediaEntry[]>();
+    const entries: Array<
+      | { type: 'video'; key: string; createdAt: number; item: ProfileMediaEntry }
+      | {
+          type: 'photo-post';
+          key: string;
+          createdAt: number;
+          items: ProfileMediaEntry[];
+          title: string;
+          note: string;
+        }
+    > = [];
+
+    for (const item of categoryItems) {
+      if (isVideoMediaEntry(item)) {
+        if (matchesMediaQuery(item, mediaSearchQuery)) {
+          entries.push({
+            type: 'video',
+            key: `vid:${item.id}`,
+            createdAt: item.createdAt,
+            item,
+          });
+        }
+      } else {
+        const groupKey =
+          item.category && item.category.startsWith('post:')
+            ? item.category
+            : `single:${item.id}`;
+        const arr = photoGroups.get(groupKey);
+        if (arr) arr.push(item);
+        else photoGroups.set(groupKey, [item]);
+      }
+    }
+
+    for (const [groupKey, items] of photoGroups.entries()) {
+      const sortedItems = [...items].sort((a, b) => a.createdAt - b.createdAt);
+      if (
+        mediaSearchQuery.trim() &&
+        !sortedItems.some((item) => matchesMediaQuery(item, mediaSearchQuery))
+      ) {
+        continue;
+      }
+      const first = sortedItems[0];
+      entries.push({
+        type: 'photo-post',
+        key: groupKey,
+        createdAt: Math.max(...sortedItems.map((x) => x.createdAt)),
+        items: sortedItems,
+        title: first.title?.trim() || '',
+        note: first.note?.trim() || '',
+      });
+    }
+
+    return entries.sort((a, b) => b.createdAt - a.createdAt);
+  }, [categoryItems, filterKind, mediaSearchQuery]);
+
+  // Auto-load chunked images in active category, and restore cached videos from IndexedDB (uncached videos load on Play)
   useEffect(() => {
     const targets = categoryItems.filter((item) => {
       if (item.kind === 'number' || item.kind === 'apk' || item.dataUrl || item.chunkCount <= 0) {
@@ -330,20 +400,25 @@ export function SecurityBackupView({
       for (const item of targets) {
         if (cancelled) break;
         if (mediaUrlsRef.current[item.id] || loadingMediaIdsRef.current[item.id]) continue;
-        loadingMediaIdsRef.current[item.id] = true;
-        setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
+        const isVideo = item.kind === 'video' || isVideoMediaEntry(item);
+        if (!isVideo) {
+          loadingMediaIdsRef.current[item.id] = true;
+          setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
+        }
         try {
-          const url = await loadProfileMediaObjectUrl(item);
+          const url = await loadProfileMediaObjectUrl(item, { cacheOnly: isVideo });
           if (!cancelled) {
             mediaUrlsRef.current[item.id] = url;
             setMediaUrls((prev) => ({ ...prev, [item.id]: url }));
           }
         } catch {
-          // ignore fetch error for individual item
+          // ignore cache miss or fetch error for individual item
         } finally {
-          loadingMediaIdsRef.current[item.id] = false;
-          if (!cancelled) {
-            setLoadingMediaIds((prev) => ({ ...prev, [item.id]: false }));
+          if (!isVideo) {
+            loadingMediaIdsRef.current[item.id] = false;
+            if (!cancelled) {
+              setLoadingMediaIds((prev) => ({ ...prev, [item.id]: false }));
+            }
           }
         }
       }
@@ -357,7 +432,7 @@ export function SecurityBackupView({
 
   const handleSelectFilesForComposer = (
     e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'photo' | 'screenshot' | 'video' | 'apk'
+    kind: 'photo' | 'screenshot' | 'video' | 'apk' | 'adult'
   ) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
@@ -377,6 +452,8 @@ export function SecurityBackupView({
     const previewUrls =
       kind === 'photo' || kind === 'screenshot'
         ? files.map((file) => URL.createObjectURL(file))
+        : kind === 'adult'
+        ? files.map((file) => (isVideoUploadFile(file) ? '' : URL.createObjectURL(file)))
         : [];
     setPendingUpload({
       kind,
@@ -405,9 +482,14 @@ export function SecurityBackupView({
       }
     }
 
-    const addedPreviews = addedFiles.map((file) => URL.createObjectURL(file));
+    const addedPreviews = addedFiles.map((file) =>
+      isVideoUploadFile(file) ? '' : URL.createObjectURL(file)
+    );
     setPendingUpload((prev) => {
-      if (!prev || (prev.kind !== 'photo' && prev.kind !== 'screenshot')) {
+      if (
+        !prev ||
+        (prev.kind !== 'photo' && prev.kind !== 'screenshot' && prev.kind !== 'adult')
+      ) {
         revokeBlobUrls(addedPreviews);
         return prev;
       }
@@ -488,11 +570,16 @@ export function SecurityBackupView({
 
     try {
       const batchBaseTime = Date.now();
+      const imageFileCount =
+        kind === 'photo' || kind === 'screenshot'
+          ? files.length
+          : kind === 'adult'
+          ? files.filter((f) => !isVideoUploadFile(f)).length
+          : 0;
       const postGroupCategory =
-        (kind === 'photo' || kind === 'screenshot') && files.length > 1
+        imageFileCount > 1
           ? `post:${batchBaseTime.toString(36)}-${Math.random().toString(36).slice(2, 7)}`
           : undefined;
-      const resolvedCategory = selectedCategory ?? postGroupCategory;
       const progressByFile = new Array<number>(files.length).fill(0);
       const updateAggregateProgress = () => {
         const total = progressByFile.reduce((sum, p) => sum + p, 0);
@@ -500,8 +587,12 @@ export function SecurityBackupView({
       };
 
       const uploadSingleFile = async (file: File, i: number) => {
+        const isAdultVideo = kind === 'adult' && isVideoUploadFile(file);
+        const isImageLike =
+          kind === 'photo' || kind === 'screenshot' || (kind === 'adult' && !isAdultVideo);
+
         let rawDataUrl: string;
-        if (kind === 'photo' || kind === 'screenshot') {
+        if (isImageLike) {
           try {
             // Preserve true 4K / HD resolution (up to 4096px) with hardware-accelerated fast encoding
             rawDataUrl = await optimize4kImageForVault(file, 4096, 680000);
@@ -519,21 +610,24 @@ export function SecurityBackupView({
         const cleanRawName = stripBaseApkName(file.name).replace(/\.[^.]+$/, '');
         const fallbackTitle =
           cleanRawName ||
-          (kind === 'video'
+          (kind === 'video' || isAdultVideo
             ? 'Video'
             : kind === 'apk'
             ? selectedCategory || 'App'
+            : kind === 'adult'
+            ? 'SEX'
             : kind.toUpperCase());
-        const resolvedTitle =
-          kind === 'photo' || kind === 'screenshot'
-            ? customTitle.slice(0, 160)
-            : (customTitle || fallbackTitle).slice(0, 160);
+        const resolvedTitle = isImageLike
+          ? customTitle.slice(0, 160)
+          : (customTitle || fallbackTitle).slice(0, 160);
 
         const dataMimeMatch = rawDataUrl.match(/^data:([^;]+);/i);
         const resolvedMimeType =
           kind === 'apk'
             ? 'application/vnd.android.package-archive'
-            : dataMimeMatch?.[1] || file.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg');
+            : dataMimeMatch?.[1] ||
+              file.type ||
+              (kind === 'video' || isAdultVideo ? 'video/mp4' : 'image/jpeg');
 
         const cleanApkNameRaw = file.name.trim();
         let resolvedFileName: string;
@@ -546,15 +640,15 @@ export function SecurityBackupView({
                   .trim()
                   .replace(/\s+/g, '_') || 'base'
               ).slice(0, 195)}.apk`;
-        } else if (
-          (kind === 'photo' || kind === 'screenshot') &&
-          resolvedMimeType === 'image/webp'
-        ) {
+        } else if (isImageLike && resolvedMimeType === 'image/webp') {
           const stem = file.name.replace(/\.[^.]+$/, '') || `${kind}-${now}`;
           resolvedFileName = `${stem}.webp`.slice(0, 200);
         } else {
           resolvedFileName = file.name.slice(0, 200);
         }
+
+        const resolvedCategory =
+          selectedCategory ?? (isImageLike ? postGroupCategory : undefined);
 
         const entry: ProfileMediaEntry = {
           id,
@@ -595,6 +689,9 @@ export function SecurityBackupView({
       }
 
       clearPendingUpload();
+      if (kind === 'adult') {
+        setSexUnlocked(true);
+      }
       setFilterKind(kind);
       setUploadPanelOpen(false);
     } catch (err) {
@@ -699,11 +796,15 @@ export function SecurityBackupView({
         `${item.kind}-${item.id}`;
       const isWebpData =
         href.startsWith('data:image/webp') || item.mimeType === 'image/webp';
+      const isImageEntry =
+        item.kind === 'photo' ||
+        item.kind === 'screenshot' ||
+        (item.kind === 'adult' && !isVideoMediaEntry(item));
       if (item.kind === 'apk') {
         a.download = !baseName.toLowerCase().endsWith('.apk')
           ? `${baseName}.apk`
           : baseName;
-      } else if ((item.kind === 'photo' || item.kind === 'screenshot') && isWebpData) {
+      } else if (isImageEntry && isWebpData) {
         a.download = /\.[a-z0-9]+$/i.test(baseName)
           ? baseName.replace(/\.[^.]+$/, '.webp')
           : `${baseName}.webp`;
@@ -894,6 +995,7 @@ export function SecurityBackupView({
     if (kind === 'video') return t.mediaFilterVideo;
     if (kind === 'screenshot') return t.mediaFilterScreenshot;
     if (kind === 'apk') return t.mediaFilterApk;
+    if (kind === 'adult') return t.mediaFilterAdult;
     return t.mediaFilterNumber;
   };
 
@@ -932,7 +1034,7 @@ export function SecurityBackupView({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:border-emerald-300 dark:hover:border-emerald-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer transition-colors whitespace-nowrap">
                 <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{t.mediaUploadPhotoBtn}</span>
@@ -989,13 +1091,38 @@ export function SecurityBackupView({
                 <span>{t.mediaAddNumberBtn}</span>
               </button>
 
-              <label className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-teal-50 dark:hover:bg-teal-950/40 hover:border-teal-300 dark:hover:border-teal-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer transition-colors whitespace-nowrap">
+              <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-teal-50 dark:hover:bg-teal-950/40 hover:border-teal-300 dark:hover:border-teal-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer transition-colors whitespace-nowrap">
                 <Package className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
                 <span>{t.mediaUploadApkBtn}</span>
                 <input
                   type="file"
                   disabled={uploading}
                   onChange={(e) => handleSelectFilesForComposer(e, 'apk')}
+                  className="sr-only"
+                />
+              </label>
+
+              <label
+                onClick={(e) => {
+                  if (!sexUnlocked) {
+                    e.preventDefault();
+                    setSexUnlockPurpose('upload');
+                    setSexPasswordInput('');
+                    setSexPasswordError(false);
+                    setSexPasswordModalOpen(true);
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800/80 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 hover:border-rose-300 dark:hover:border-rose-700 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-300 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Flame className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span>{t.mediaUploadAdultBtn}</span>
+                <input
+                  ref={sexFileInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  multiple
+                  disabled={uploading}
+                  onChange={(e) => handleSelectFilesForComposer(e, 'adult')}
                   className="sr-only"
                 />
               </label>
@@ -1006,11 +1133,17 @@ export function SecurityBackupView({
               onSubmit={handleConfirmMediaUpload}
               className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 space-y-3"
             >
-              {(pendingUpload.kind === 'photo' || pendingUpload.kind === 'screenshot') ? (
+              {(pendingUpload.kind === 'photo' ||
+                pendingUpload.kind === 'screenshot' ||
+                pendingUpload.kind === 'adult') ? (
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded text-white text-[10px] font-semibold shrink-0 ${
+                          pendingUpload.kind === 'adult' ? 'bg-rose-600' : 'bg-emerald-600'
+                        }`}
+                      >
                         {getKindBadgeLabel(pendingUpload.kind)}
                       </span>
                       <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
@@ -1025,36 +1158,46 @@ export function SecurityBackupView({
                   </div>
 
                   <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
-                    {pendingUpload.files.map((file, idx) => (
-                      <div
-                        key={`${file.name}-${file.size}-${idx}`}
-                        className="relative aspect-square rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900"
-                      >
-                        {pendingUpload.previewUrls[idx] ? (
-                          <img
-                            src={pendingUpload.previewUrls[idx]}
-                            alt={file.name}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-400">
-                            <ImageIcon className="w-5 h-5" />
-                          </div>
-                        )}
-                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-semibold tabular-nums">
-                          {idx + 1}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={uploading}
-                          onClick={() => handleRemovePendingFile(idx)}
-                          aria-label={t.deleteAccount}
-                          className="absolute top-1 right-1 p-1 rounded-full bg-slate-950/75 hover:bg-red-600 text-white transition-colors"
+                    {pendingUpload.files.map((file, idx) => {
+                      const isVid = isVideoUploadFile(file);
+                      return (
+                        <div
+                          key={`${file.name}-${file.size}-${idx}`}
+                          className="relative aspect-square rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900"
                         >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
+                          {pendingUpload.previewUrls[idx] ? (
+                            <img
+                              src={pendingUpload.previewUrls[idx]}
+                              alt={file.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : isVid ? (
+                            <div className="w-full h-full flex flex-col items-center justify-center gap-1 px-1 text-violet-300 bg-slate-900">
+                              <Film className="w-5 h-5" />
+                              <span className="text-[9px] font-semibold truncate max-w-full">
+                                VIDEO
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-slate-400">
+                              <ImageIcon className="w-5 h-5" />
+                            </div>
+                          )}
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-semibold tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => handleRemovePendingFile(idx)}
+                            aria-label={t.deleteAccount}
+                            className="absolute top-1 right-1 p-1 rounded-full bg-slate-950/75 hover:bg-red-600 text-white transition-colors"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
 
                     <label className="aspect-square rounded-lg border-2 border-dashed border-emerald-400/70 dark:border-emerald-700 bg-white/80 dark:bg-slate-900/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex flex-col items-center justify-center gap-1 p-2 text-center cursor-pointer transition-colors">
                       <Plus className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -1063,7 +1206,7 @@ export function SecurityBackupView({
                       </span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept={pendingUpload.kind === 'adult' ? 'image/*,video/*' : 'image/*'}
                         multiple
                         disabled={uploading}
                         onChange={handleAppendMorePhotos}
@@ -1234,7 +1377,9 @@ export function SecurityBackupView({
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>
-                    {pendingUpload.kind === 'photo' || pendingUpload.kind === 'screenshot'
+                    {pendingUpload.kind === 'photo' ||
+                    pendingUpload.kind === 'screenshot' ||
+                    pendingUpload.kind === 'adult'
                       ? `${t.mediaPostBtn} (${pendingUpload.files.length})`
                       : t.mediaConfirmUploadBtn}
                   </span>
@@ -1337,78 +1482,110 @@ export function SecurityBackupView({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['apk', t.mediaFilterApk, counts.apk],
-              ['photo', t.mediaFilterPhoto, counts.photo],
-              ['video', t.mediaFilterVideo, counts.video],
-              ['screenshot', t.mediaFilterScreenshot, counts.screenshot],
-              ['number', t.mediaFilterNumber, counts.number],
+              ['apk', t.mediaFilterApk],
+              ['photo', t.mediaFilterPhoto],
+              ['video', t.mediaFilterVideo],
+              ['screenshot', t.mediaFilterScreenshot],
+              ['number', t.mediaFilterNumber],
+              ['adult', t.mediaFilterAdult],
             ] as const
-          ).map(([id, label, count]) => {
+          ).map(([id, label]) => {
             const active = filterKind === id;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setFilterKind(id)}
+                onClick={() => {
+                  if (id === 'adult') {
+                    if (sexUnlocked) {
+                      setFilterKind('adult');
+                    } else {
+                      setSexUnlockPurpose('tab');
+                      setSexPasswordInput('');
+                      setSexPasswordError(false);
+                      setSexPasswordModalOpen(true);
+                    }
+                    return;
+                  }
+                  setSexUnlocked(false);
+                  setFilterKind(id);
+                }}
                 className={`px-3.5 py-2 rounded-lg text-xs font-semibold tracking-wide transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? id === 'adult'
+                      ? 'bg-rose-600 text-white shadow-xs'
+                      : 'bg-emerald-600 text-white shadow-xs'
+                    : id === 'adult'
+                    ? 'bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {label} ({count})
+                {label}
               </button>
             );
           })}
         </div>
 
-        {/* APK Category Filter Bar */}
-        {filterKind === 'apk' && apkCategoryCounts.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* Search Bar */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={mediaSearchQuery}
+            onChange={(e) => setMediaSearchQuery(e.target.value)}
+            placeholder={t.mediaSearchPlaceholder}
+            aria-label={t.mediaSearchPlaceholder}
+            className="w-full pl-10 pr-9 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition-colors"
+          />
+          {mediaSearchQuery && (
             <button
               type="button"
-              onClick={() => setSelectedApkCategory('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold tracking-wide transition-colors whitespace-nowrap ${
-                selectedApkCategory === 'ALL'
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
+              onClick={() => setMediaSearchQuery('')}
+              aria-label={t.close}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
-              {t.mediaAllCategories} ({categoryItems.length})
+              <X className="w-3.5 h-3.5" />
             </button>
-            {apkCategoryCounts.map(([cat, count]) => {
-              const active = selectedApkCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedApkCategory(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold tracking-wide transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {cat} ({count})
-                </button>
-              );
-            })}
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Category Content */}
         {categoryItems.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-              {t.mediaEmptyTitle}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              {t.mediaEmptyDesc}
+          quotaExceeded && profileMedia.length === 0 ? (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/30 p-6 sm:p-8 text-center space-y-2 shadow-xs">
+              <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-400 mx-auto">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+                Firestore দৈনিক ফ্রি রিড কোটা শেষ (Quota Limit Exceeded)
+              </p>
+              <p className="text-xs text-amber-800 dark:text-amber-300/90 max-w-md mx-auto leading-relaxed">
+                আপনার সেভ করা ফটো, ভিডিও এবং APK ডাটাবেসে নিরাপদ আছে। আজকের ফ্রি রিড লিমিট শেষ হয়ে যাওয়ায় এখন ক্লাউড থেকে লোড হচ্ছে না — আগামীকাল কোটা রিসেট হলেই আবার সব দেখা যাবে।
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                {t.mediaEmptyTitle}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                {filterKind === 'adult' ? t.mediaAdultEmptyDesc : t.mediaEmptyDesc}
+              </p>
+            </div>
+          )
+        ) : (filterKind === 'photo' || filterKind === 'screenshot'
+            ? photoPosts.length === 0
+            : filterKind === 'adult'
+            ? adultFeedItems.length === 0
+            : filteredCategoryItems.length === 0) ? (
+          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center shadow-xs">
+            <p className="text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400">
+              {t.mediaNoMatch}
             </p>
           </div>
         ) : filterKind === 'apk' ? (
           <div className="space-y-3">
-            {visibleApkItems.map((item) => {
+            {filteredCategoryItems.map((item) => {
               const isConfirming = confirmDeleteId === item.id;
               const isDownloading = Boolean(downloadingIds[item.id]);
               const isApkNameRevealed = Boolean(revealedApkIds[item.id]);
@@ -1594,9 +1771,239 @@ export function SecurityBackupView({
               );
             })}
           </div>
-        ) : filterKind === 'photo' || filterKind === 'screenshot' ? (
+        ) : filterKind === 'photo' || filterKind === 'screenshot' || filterKind === 'adult' ? (
           <div className="max-w-2xl mx-auto space-y-4">
-            {photoPosts.map((post) => {
+            {(filterKind === 'adult'
+              ? adultFeedItems
+              : photoPosts.map((post) => ({
+                  type: 'photo-post' as const,
+                  key: post.groupKey,
+                  createdAt: post.createdAt,
+                  items: post.items,
+                  title: post.title,
+                  note: post.note,
+                }))
+            ).map((feedEntry) => {
+              if (feedEntry.type === 'video') {
+                const item = feedEntry.item;
+                const isAdultVideoHidden = Boolean(hiddenAdultIds[feedEntry.key]);
+                const isConfirming = confirmDeleteId === item.id;
+                const isDownloading = Boolean(downloadingIds[item.id]);
+                const resolvedSrc =
+                  item.dataUrl || mediaUrls[item.id] || getCachedProfileMediaObjectUrl(item.id);
+                const isLoadingMedia = Boolean(loadingMediaIds[item.id]);
+
+                return (
+                  <article
+                    key={feedEntry.key}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs"
+                  >
+                    <div className="px-4 py-3 space-y-1">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                            MD KIRON MONDAL
+                          </h3>
+
+                          <div className="relative shrink-0" data-photo-menu>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenPhotoMenuId((prev) =>
+                                  prev === feedEntry.key ? null : feedEntry.key
+                                )
+                              }
+                              aria-expanded={openPhotoMenuId === feedEntry.key}
+                              aria-haspopup="menu"
+                              title={t.editAccount}
+                              aria-label={t.editAccount}
+                              className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
+                                openPhotoMenuId === feedEntry.key
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
+                              }`}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+
+                            {openPhotoMenuId === feedEntry.key && (
+                              <div
+                                role="menu"
+                                className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                              >
+                                {onUpdateProfileMedia && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenPhotoMenuId(null);
+                                      openEditPhotoPostModal({
+                                        groupKey: feedEntry.key,
+                                        items: [item],
+                                        title: item.title ?? '',
+                                        note: item.note ?? '',
+                                      });
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    <span>{t.editAccount}</span>
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={isDownloading}
+                                  onClick={() => {
+                                    setOpenPhotoMenuId(null);
+                                    void handleDownloadMedia(item);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-60 text-left transition-colors whitespace-nowrap"
+                                >
+                                  {isDownloading ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                  ) : (
+                                    <Download className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span>
+                                    {isDownloading ? t.mediaDownloadingApk : t.mediaDownloadBtn}
+                                  </span>
+                                </button>
+
+                                <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenPhotoMenuId(null);
+                                    setConfirmDeleteId(isConfirming ? null : item.id);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{t.deleteAccount}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleAdultHidden(feedEntry.key)}
+                          aria-pressed={isAdultVideoHidden}
+                          title={
+                            isAdultVideoHidden
+                              ? t.mediaAdultPrivacyShow
+                              : t.mediaAdultPrivacyHide
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors shrink-0 cursor-pointer ${
+                            isAdultVideoHidden
+                              ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-700'
+                              : 'border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/70'
+                          }`}
+                        >
+                          <span>SEX</span>
+                          {isAdultVideoHidden ? (
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                        </button>
+                      </div>
+                      {item.title && (
+                        <p className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-300 break-words">
+                          {item.title}
+                        </p>
+                      )}
+                      {item.note && (
+                        <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white break-words leading-snug whitespace-pre-wrap">
+                          {item.note}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="relative bg-black flex items-center justify-center min-h-[200px] overflow-hidden rounded-b-xl">
+                      {resolvedSrc ? (
+                        <video
+                          src={resolvedSrc}
+                          controls={!isAdultVideoHidden}
+                          playsInline
+                          preload="metadata"
+                          className={`w-full h-auto max-h-[560px] object-contain bg-black transition-all duration-200 ${
+                            isAdultVideoHidden
+                              ? 'blur-2xl scale-105 brightness-50 pointer-events-none'
+                              : ''
+                          }`}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleLoadChunkedVideo(item)}
+                          disabled={isLoadingMedia}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                        >
+                          {isLoadingMedia ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Play className="w-4 h-4" />
+                          )}
+                          <span>{isLoadingMedia ? t.mediaLoadingVideo : t.mediaPlayVideoBtn}</span>
+                        </button>
+                      )}
+                      {resolvedSrc && !isAdultVideoHidden && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxItem(item)}
+                          aria-label="Fullscreen video"
+                          className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-slate-950/75 hover:bg-slate-900 text-white opacity-90 hover:opacity-100 transition-opacity"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {isConfirming && (
+                      <div className="m-3 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs">
+                        <span className="text-red-700 dark:text-red-200 font-medium">
+                          {t.mediaDeleteConfirm}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void onDeleteProfileMedia(item.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                          >
+                            {t.confirmDelete}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200"
+                          >
+                            {t.cancel}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </article>
+                );
+              }
+
+              const post = {
+                groupKey: feedEntry.key,
+                items: feedEntry.items,
+                createdAt: feedEntry.createdAt,
+                title: feedEntry.title,
+                note: feedEntry.note,
+              };
+              const isAdultPost = filterKind === 'adult';
+              const blurPhoto = isAdultPost && Boolean(hiddenAdultIds[post.groupKey]);
               const isConfirming = confirmDeleteId === post.groupKey;
               const isPostDownloading = post.items.some((entry) =>
                 Boolean(downloadingIds[entry.id])
@@ -1605,7 +2012,7 @@ export function SecurityBackupView({
               const getSrc = (entry: ProfileMediaEntry) =>
                 entry.dataUrl || mediaUrls[entry.id] || getCachedProfileMediaObjectUrl(entry.id);
               const openPhotoLightbox = (entry: ProfileMediaEntry) => {
-                if (!getSrc(entry)) return;
+                if (blurPhoto || !getSrc(entry)) return;
                 setLightboxGroup(post.items);
                 setLightboxItem(entry);
               };
@@ -1621,14 +2028,18 @@ export function SecurityBackupView({
                   <div
                     key={entry.id}
                     onClick={() => openPhotoLightbox(entry)}
-                    className={`relative bg-slate-950 overflow-hidden cursor-pointer group flex items-center justify-center ${extraClass}`}
+                    className={`relative bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer group ${extraClass}`}
                   >
                     {src ? (
                       <img
                         src={src}
                         alt={entry.title || post.title || entry.kind}
                         loading="lazy"
-                        className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.01]"
+                        className={`w-full h-full object-cover block transition-all duration-200 ${
+                          blurPhoto
+                            ? 'blur-2xl scale-105 brightness-50'
+                            : 'group-hover:scale-[1.01]'
+                        }`}
                       />
                     ) : (
                       <div className="flex items-center justify-center w-full h-full min-h-[140px] text-slate-400">
@@ -1636,7 +2047,7 @@ export function SecurityBackupView({
                       </div>
                     )}
                     {overlayCount > 0 && (
-                      <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+                      <div className="absolute inset-0 z-20 bg-black/55 flex items-center justify-center">
                         <span className="text-white text-2xl sm:text-3xl font-bold tracking-tight">
                           +{overlayCount}
                         </span>
@@ -1653,89 +2064,112 @@ export function SecurityBackupView({
                 >
                   {/* Auto Header: MD KIRON MONDAL + Pencil Menu (Edit / Download / Delete), Title above Caption */}
                   <div className="px-4 py-3 space-y-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                        MD KIRON MONDAL
-                      </h3>
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                          MD KIRON MONDAL
+                        </h3>
 
-                      <div className="relative shrink-0" data-photo-menu>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setOpenPhotoMenuId((prev) =>
-                              prev === post.groupKey ? null : post.groupKey
-                            )
-                          }
-                          aria-expanded={openPhotoMenuId === post.groupKey}
-                          aria-haspopup="menu"
-                          title={t.editAccount}
-                          aria-label={t.editAccount}
-                          className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
-                            openPhotoMenuId === post.groupKey
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
-                          }`}
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-
-                        {openPhotoMenuId === post.groupKey && (
-                          <div
-                            role="menu"
-                            className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                        <div className="relative shrink-0" data-photo-menu>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenPhotoMenuId((prev) =>
+                                prev === post.groupKey ? null : post.groupKey
+                              )
+                            }
+                            aria-expanded={openPhotoMenuId === post.groupKey}
+                            aria-haspopup="menu"
+                            title={t.editAccount}
+                            aria-label={t.editAccount}
+                            className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
+                              openPhotoMenuId === post.groupKey
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
+                            }`}
                           >
-                            {onUpdateProfileMedia && (
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {openPhotoMenuId === post.groupKey && (
+                            <div
+                              role="menu"
+                              className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                            >
+                              {onUpdateProfileMedia && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenPhotoMenuId(null);
+                                    openEditPhotoPostModal(post);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  <span>{t.editAccount}</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={isPostDownloading}
+                                onClick={() => {
+                                  setOpenPhotoMenuId(null);
+                                  void handleDownloadPhotoPost(post.items);
+                                }}
+                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-60 text-left transition-colors whitespace-nowrap"
+                              >
+                                {isPostDownloading ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {isPostDownloading ? t.mediaDownloadingApk : t.mediaDownloadBtn}
+                                </span>
+                              </button>
+
+                              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
                               <button
                                 type="button"
                                 role="menuitem"
                                 onClick={() => {
                                   setOpenPhotoMenuId(null);
-                                  openEditPhotoPostModal(post);
+                                  setConfirmDeleteId(isConfirming ? null : post.groupKey);
                                 }}
-                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
                               >
-                                <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>{t.editAccount}</span>
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>{t.deleteAccount}</span>
                               </button>
-                            )}
-
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={isPostDownloading}
-                              onClick={() => {
-                                setOpenPhotoMenuId(null);
-                                void handleDownloadPhotoPost(post.items);
-                              }}
-                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-60 text-left transition-colors whitespace-nowrap"
-                            >
-                              {isPostDownloading ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <Download className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>
-                                {isPostDownloading ? t.mediaDownloadingApk : t.mediaDownloadBtn}
-                              </span>
-                            </button>
-
-                            <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
-
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setOpenPhotoMenuId(null);
-                                setConfirmDeleteId(isConfirming ? null : post.groupKey);
-                              }}
-                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>{t.deleteAccount}</span>
-                            </button>
-                          </div>
-                        )}
+                            </div>
+                          )}
+                        </div>
                       </div>
+
+                      {isAdultPost && (
+                        <button
+                          type="button"
+                          onClick={() => toggleAdultHidden(post.groupKey)}
+                          aria-pressed={blurPhoto}
+                          title={blurPhoto ? t.mediaAdultPrivacyShow : t.mediaAdultPrivacyHide}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors shrink-0 cursor-pointer ${
+                            blurPhoto
+                              ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-700'
+                              : 'border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/70'
+                          }`}
+                        >
+                          <span>SEX</span>
+                          {blurPhoto ? (
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                        </button>
+                      )}
                     </div>
 
                     {post.title && (
@@ -1750,19 +2184,23 @@ export function SecurityBackupView({
                     )}
                   </div>
 
-                  {/* Facebook-Style Multi-Photo Collage Layout */}
+                  {/* Full-Bleed Edge-to-Edge Photo & Collage Display */}
                   <div className={isConfirming ? 'overflow-hidden' : 'rounded-b-xl overflow-hidden'}>
                     {count === 1 ? (
                       <div
                         onClick={() => openPhotoLightbox(post.items[0])}
-                        className="relative min-h-[180px] bg-slate-950 cursor-pointer group overflow-hidden flex items-center justify-center"
+                        className="relative w-full bg-slate-100 dark:bg-slate-800 cursor-pointer group overflow-hidden"
                       >
                         {getSrc(post.items[0]) ? (
                           <img
                             src={getSrc(post.items[0])}
                             alt={post.title || post.items[0].kind}
                             loading="lazy"
-                            className="w-full h-auto max-h-[580px] object-contain mx-auto transition-transform duration-200 group-hover:scale-[1.01]"
+                            className={`w-full h-auto max-h-[620px] object-cover block transition-all duration-200 ${
+                              blurPhoto
+                                ? 'blur-2xl scale-105 brightness-50'
+                                : 'group-hover:scale-[1.01]'
+                            }`}
                           />
                         ) : (
                           <div className="flex items-center justify-center w-full h-56 text-slate-400">
@@ -1771,8 +2209,8 @@ export function SecurityBackupView({
                             />
                           </div>
                         )}
-                        {getSrc(post.items[0]) && (
-                          <span className="absolute bottom-2.5 right-2.5 p-1.5 rounded-lg bg-slate-950/65 text-white opacity-90 group-hover:opacity-100">
+                        {getSrc(post.items[0]) && !blurPhoto && (
+                          <span className="absolute bottom-2.5 right-2.5 z-20 p-1.5 rounded-lg bg-slate-950/65 text-white opacity-90 group-hover:opacity-100">
                             <Maximize2 className="w-3.5 h-3.5" />
                           </span>
                         )}
@@ -1784,25 +2222,25 @@ export function SecurityBackupView({
                         )}
                       </div>
                     ) : count === 3 ? (
-                      <div className="grid grid-cols-2 grid-rows-2 gap-1 h-[400px] sm:h-[520px] bg-slate-200 dark:bg-slate-800">
-                        {renderTile(post.items[0], 'row-span-2 h-full')}
-                        {renderTile(post.items[1], 'h-full')}
-                        {renderTile(post.items[2], 'h-full')}
+                      <div className="grid grid-cols-3 grid-rows-2 gap-1 h-[380px] sm:h-[490px] bg-slate-200 dark:bg-slate-800">
+                        {renderTile(post.items[0], 'col-span-2 row-span-2 h-full')}
+                        {renderTile(post.items[1], 'col-span-1 h-full')}
+                        {renderTile(post.items[2], 'col-span-1 h-full')}
                       </div>
                     ) : count === 4 ? (
-                      <div className="grid grid-cols-2 grid-rows-3 gap-1 h-[420px] sm:h-[540px] bg-slate-200 dark:bg-slate-800">
-                        {renderTile(post.items[0], 'row-span-3 h-full')}
-                        {renderTile(post.items[1], 'h-full')}
-                        {renderTile(post.items[2], 'h-full')}
-                        {renderTile(post.items[3], 'h-full')}
+                      <div className="grid grid-cols-3 grid-rows-3 gap-1 h-[420px] sm:h-[520px] bg-slate-200 dark:bg-slate-800">
+                        {renderTile(post.items[0], 'col-span-2 row-span-3 h-full')}
+                        {renderTile(post.items[1], 'col-span-1 h-full')}
+                        {renderTile(post.items[2], 'col-span-1 h-full')}
+                        {renderTile(post.items[3], 'col-span-1 h-full')}
                       </div>
                     ) : (
                       <div className="space-y-1 bg-slate-200 dark:bg-slate-800">
-                        <div className="grid grid-cols-2 gap-1 h-[210px] sm:h-[260px]">
+                        <div className="grid grid-cols-2 gap-1 h-[220px] sm:h-[270px]">
                           {renderTile(post.items[0], 'h-full')}
                           {renderTile(post.items[1], 'h-full')}
                         </div>
-                        <div className="grid grid-cols-3 gap-1 h-[150px] sm:h-[195px]">
+                        <div className="grid grid-cols-3 gap-1 h-[160px] sm:h-[205px]">
                           {renderTile(post.items[2], 'h-full')}
                           {renderTile(post.items[3], 'h-full')}
                           {renderTile(post.items[4], 'h-full', count > 5 ? count - 5 : 0)}
@@ -1845,7 +2283,7 @@ export function SecurityBackupView({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
-            {categoryItems.map((item) => {
+            {filteredCategoryItems.map((item) => {
               const isConfirming = confirmDeleteId === item.id;
               const isCopied = copiedMediaId === item.id;
               const isDownloading = Boolean(downloadingIds[item.id]);
@@ -2143,7 +2581,7 @@ export function SecurityBackupView({
                   </button>
                 </>
               )}
-              {lightboxItem.kind === 'video' ? (
+              {lightboxItem.kind === 'video' || isVideoMediaEntry(lightboxItem) ? (
                 <video
                   src={lightboxMediaSrc}
                   controls
@@ -2479,6 +2917,116 @@ export function SecurityBackupView({
               >
                 {savingPhotoEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{t.mediaApkSaveEditBtn}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* SEX Section Password Prompt Modal (2580) */}
+      {sexPasswordModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs"
+          onClick={() => {
+            setSexPasswordModalOpen(false);
+            setSexPasswordInput('');
+            setSexPasswordError(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="SEX Password"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (sexPasswordInput.trim() === '2580') {
+                setSexUnlocked(true);
+                setSexPasswordModalOpen(false);
+                setSexPasswordInput('');
+                setSexPasswordError(false);
+                if (sexUnlockPurpose === 'upload') {
+                  sexFileInputRef.current?.click();
+                } else {
+                  setFilterKind('adult');
+                }
+              } else {
+                setSexPasswordError(true);
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 flex items-center justify-center text-rose-600 dark:text-rose-400">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-wide">
+                  SEX
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSexPasswordModalOpen(false);
+                  setSexPasswordInput('');
+                  setSexPasswordError(false);
+                }}
+                aria-label={t.close}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t.secondsShort === 'সে.'
+                  ? 'প্রবেশ করতে পাসওয়ার্ড দিন'
+                  : 'Enter password to open SEX'}
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                value={sexPasswordInput}
+                onChange={(e) => {
+                  setSexPasswordInput(e.target.value);
+                  if (sexPasswordError) setSexPasswordError(false);
+                }}
+                placeholder="••••"
+                className="w-full px-3.5 py-2.5 text-center text-base font-mono tracking-widest rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+              />
+            </div>
+
+            {sexPasswordError && (
+              <div className="flex items-center gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  {t.secondsShort === 'সে.'
+                    ? 'ভুল পাসওয়ার্ড! আবার চেষ্টা করুন।'
+                    : 'Incorrect password. Please try again.'}
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSexPasswordModalOpen(false);
+                  setSexPasswordInput('');
+                  setSexPasswordError(false);
+                }}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors"
+              >
+                {t.unlockBtn}
               </button>
             </div>
           </form>

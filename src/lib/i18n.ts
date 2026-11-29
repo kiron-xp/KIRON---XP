@@ -324,6 +324,12 @@ export interface Translations {
   mediaPostBtn: string;
   mediaSelectedPhotosLabel: string;
   mediaPhotoEditTitle: string;
+  mediaUploadAdultBtn: string;
+  mediaFilterAdult: string;
+  mediaAdultAddBtn: string;
+  mediaAdultPrivacyHide: string;
+  mediaAdultPrivacyShow: string;
+  mediaAdultEmptyDesc: string;
 }
 
 const bn: Translations = {
@@ -642,6 +648,12 @@ const bn: Translations = {
   mediaPostBtn: 'পোস্ট করুন',
   mediaSelectedPhotosLabel: 'টি ছবি নির্বাচিত',
   mediaPhotoEditTitle: 'পোস্ট এডিট করুন',
+  mediaUploadAdultBtn: 'SEX',
+  mediaFilterAdult: 'SEX',
+  mediaAdultAddBtn: 'SEX ফটো / ভিডিও যোগ করুন',
+  mediaAdultPrivacyHide: 'লুকান',
+  mediaAdultPrivacyShow: 'দেখুন',
+  mediaAdultEmptyDesc: 'বাম পাশের মেনু (☰) থেকে XP - 4 চাপ দিয়ে SEX ফটো বা ভিডিও আপলোড করুন।',
 };
 
 const en: Translations = {
@@ -960,6 +972,12 @@ const en: Translations = {
   mediaPostBtn: 'Post',
   mediaSelectedPhotosLabel: 'photos selected',
   mediaPhotoEditTitle: 'Edit Photo Post',
+  mediaUploadAdultBtn: 'SEX',
+  mediaFilterAdult: 'SEX',
+  mediaAdultAddBtn: 'Add SEX Photo / Video',
+  mediaAdultPrivacyHide: 'Hide',
+  mediaAdultPrivacyShow: 'Show',
+  mediaAdultEmptyDesc: 'Open the menu (☰) and select XP - 4 to upload SEX photos or videos.',
 };
 
 export function getTranslations(lang: Language): Translations {
