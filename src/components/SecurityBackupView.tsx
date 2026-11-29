@@ -1881,7 +1881,7 @@ export function SecurityBackupView({
 
       {/* Strictly Separated Category Sections */}
       <section className="space-y-5">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-nowrap items-center justify-between sm:justify-start gap-1 sm:gap-1.5 w-full overflow-x-auto">
           {(
             [
               ['apk', t.mediaFilterApk],
@@ -1913,7 +1913,7 @@ export function SecurityBackupView({
                   setSexUnlocked(false);
                   setFilterKind(id);
                 }}
-                className={`px-3.5 py-2 rounded-lg text-xs font-semibold tracking-wide transition-colors whitespace-nowrap ${
+                className={`px-1.5 min-[390px]:px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-[9.5px] min-[390px]:text-[10.5px] sm:text-xs font-semibold tracking-tight sm:tracking-wide transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? id === 'adult'
                       ? 'bg-rose-600 text-white shadow-xs'
@@ -1933,43 +1933,26 @@ export function SecurityBackupView({
           })}
         </div>
 
-        {/* Search Bar (+ quick VOICE picker when VOICE tab is open) */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={mediaSearchQuery}
-              onChange={(e) => setMediaSearchQuery(e.target.value)}
-              placeholder={t.mediaSearchPlaceholder}
-              aria-label={t.mediaSearchPlaceholder}
-              className="w-full pl-10 pr-9 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition-colors"
-            />
-            {mediaSearchQuery && (
-              <button
-                type="button"
-                onClick={() => setMediaSearchQuery('')}
-                aria-label={t.close}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {filterKind === 'voice' && (
-            <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap shadow-xs shrink-0">
-              <Mic className="w-4 h-4 shrink-0" />
-              <span>+ VOICE</span>
-              <input
-                type="file"
-                accept={VOICE_ACCEPT}
-                multiple
-                disabled={uploading}
-                onChange={(e) => handleSelectFilesForComposer(e, 'voice')}
-                className="sr-only"
-              />
-            </label>
+        {/* Search Bar */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={mediaSearchQuery}
+            onChange={(e) => setMediaSearchQuery(e.target.value)}
+            placeholder={t.mediaSearchPlaceholder}
+            aria-label={t.mediaSearchPlaceholder}
+            className="w-full pl-10 pr-9 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition-colors"
+          />
+          {mediaSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setMediaSearchQuery('')}
+              aria-label={t.close}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
 
@@ -1988,7 +1971,7 @@ export function SecurityBackupView({
               </p>
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-3 shadow-xs">
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 {t.mediaEmptyTitle}
               </p>
@@ -1999,22 +1982,6 @@ export function SecurityBackupView({
                   ? t.mediaVoiceEmptyDesc
                   : t.mediaEmptyDesc}
               </p>
-              {filterKind === 'voice' && (
-                <div className="pt-1">
-                  <label className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer transition-colors shadow-xs">
-                    <Mic className="w-4 h-4 shrink-0" />
-                    <span>{t.mediaUploadVoiceBtn}</span>
-                    <input
-                      type="file"
-                      accept={VOICE_ACCEPT}
-                      multiple
-                      disabled={uploading}
-                      onChange={(e) => handleSelectFilesForComposer(e, 'voice')}
-                      className="sr-only"
-                    />
-                  </label>
-                </div>
-              )}
             </div>
           )
         ) : (filterKind === 'photo' || filterKind === 'screenshot'
