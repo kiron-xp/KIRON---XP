@@ -1881,7 +1881,7 @@ export function SecurityBackupView({
 
       {/* Strictly Separated Category Sections */}
       <section className="space-y-5">
-        <div className="flex flex-nowrap items-center justify-between sm:justify-start gap-1 sm:gap-1.5 w-full overflow-x-auto">
+        <div className="flex flex-nowrap items-center gap-1.5 w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {(
             [
               ['apk', t.mediaFilterApk],
@@ -1913,7 +1913,7 @@ export function SecurityBackupView({
                   setSexUnlocked(false);
                   setFilterKind(id);
                 }}
-                className={`px-1.5 min-[390px]:px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-[9.5px] min-[390px]:text-[10.5px] sm:text-xs font-semibold tracking-tight sm:tracking-wide transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold tracking-wide transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? id === 'adult'
                       ? 'bg-rose-600 text-white shadow-xs'
