@@ -269,6 +269,7 @@ export function SecurityBackupView({
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState('');
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   const [revealedApkIds, setRevealedApkIds] = useState<Record<string, boolean>>({});
   const [revealedNumberIds, setRevealedNumberIds] = useState<Record<string, boolean>>({});
@@ -1161,16 +1162,30 @@ export function SecurityBackupView({
     }
   };
 
+  const reportMediaActionError = (err: unknown) => {
+    const isQuota = err instanceof Error && err.message === 'QUOTA_EXCEEDED';
+    if (isQuota) {
+      setActionNotice(
+        t.secondsShort === 'সে.'
+          ? 'আজকের ফ্রি ক্লাউড রিড কোটা শেষ হওয়ায় এই ফাইলটি এখন ক্লাউড থেকে লোড হচ্ছে না — আগামীকাল কোটা রিসেট হলেই সব দেখা যাবে। এই ডিভাইস থেকে পোস্ট করা বা আগে লোড করা ফাইলগুলো এখনই চলবে।'
+          : 'Daily cloud read quota is full today. Cached or locally posted files still play and download normally; uncached cloud files resume tomorrow.'
+      );
+      return;
+    }
+    setActionNotice(t.importErrorToast);
+  };
+
   const handleLoadChunkedVideo = async (item: ProfileMediaEntry) => {
     if (mediaUrls[item.id] || loadingMediaIds[item.id]) return;
+    setActionNotice(null);
     loadingMediaIdsRef.current[item.id] = true;
     setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
     try {
       const url = await loadProfileMediaObjectUrl(item);
       mediaUrlsRef.current[item.id] = url;
       setMediaUrls((prev) => ({ ...prev, [item.id]: url }));
-    } catch {
-      setUploadError(t.importErrorToast);
+    } catch (err) {
+      reportMediaActionError(err);
     } finally {
       loadingMediaIdsRef.current[item.id] = false;
       setLoadingMediaIds((prev) => ({ ...prev, [item.id]: false }));
@@ -1178,6 +1193,7 @@ export function SecurityBackupView({
   };
 
   const handleTogglePlayVoice = async (item: ProfileMediaEntry) => {
+    setActionNotice(null);
     const currentAudio = voiceAudioRefs.current[item.id];
     if (playingVoiceId === item.id && currentAudio && !currentAudio.paused) {
       currentAudio.pause();
@@ -1201,8 +1217,8 @@ export function SecurityBackupView({
         resolvedSrc = await loadProfileMediaObjectUrl(item);
         mediaUrlsRef.current[item.id] = resolvedSrc;
         setMediaUrls((prev) => ({ ...prev, [item.id]: resolvedSrc! }));
-      } catch {
-        setUploadError(t.importErrorToast);
+      } catch (err) {
+        reportMediaActionError(err);
         return;
       } finally {
         loadingMediaIdsRef.current[item.id] = false;
@@ -1229,6 +1245,7 @@ export function SecurityBackupView({
 
   const handleDownloadMedia = async (item: ProfileMediaEntry) => {
     if (downloadingIds[item.id]) return;
+    setActionNotice(null);
     setDownloadingIds((prev) => ({ ...prev, [item.id]: true }));
     try {
       let href =
@@ -1269,8 +1286,8 @@ export function SecurityBackupView({
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-    } catch {
-      setUploadError(t.importErrorToast);
+    } catch (err) {
+      reportMediaActionError(err);
     } finally {
       setDownloadingIds((prev) => ({ ...prev, [item.id]: false }));
     }
@@ -1292,6 +1309,7 @@ export function SecurityBackupView({
 
   const handleShareVoiceMedia = async (item: ProfileMediaEntry) => {
     if (sharingIds[item.id]) return;
+    setActionNotice(null);
     setSharingIds((prev) => ({ ...prev, [item.id]: true }));
     try {
       let href =
@@ -1330,8 +1348,8 @@ export function SecurityBackupView({
       }
 
       await handleDownloadMedia(item);
-    } catch {
-      setUploadError(t.importErrorToast);
+    } catch (err) {
+      reportMediaActionError(err);
     } finally {
       setSharingIds((prev) => ({ ...prev, [item.id]: false }));
     }
@@ -2280,6 +2298,22 @@ export function SecurityBackupView({
 
       {/* Strictly Separated Category Sections */}
       <section className="space-y-5">
+        {actionNotice && (
+          <div className="flex items-start justify-between gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{actionNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionNotice(null)}
+              aria-label={t.close}
+              className="p-0.5 rounded text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <div className="flex flex-nowrap items-center gap-1.5 w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {(
             [

@@ -273,9 +273,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = subscribeToSiteEntryConfig((next) => {
-      setSiteConfig(next);
-    });
+    const unsubscribe = subscribeToSiteEntryConfig(
+      (next) => {
+        setSiteConfig(next);
+      },
+      () => {
+        setFirestoreQuotaExceeded(true);
+      }
+    );
     return () => unsubscribe();
   }, []);
 
@@ -399,7 +404,9 @@ export default function App() {
           });
         },
         onProfileMedia: (incomingMedia, options) => {
-          setFirestoreQuotaExceeded(false);
+          if (!options?.fromCache) {
+            setFirestoreQuotaExceeded(false);
+          }
           void loadPendingMediaOps().then((currentOps) => {
             if (cancelled) return;
             setVault((prev) => {
@@ -421,7 +428,7 @@ export default function App() {
           });
         },
         onQuotaExceeded: () => {
-          setFirestoreQuotaExceeded(false);
+          setFirestoreQuotaExceeded(true);
         },
       });
     };
@@ -952,8 +959,16 @@ export default function App() {
   };
 
   const handleSaveSiteConfig = async (next: SiteEntryConfig) => {
-    const saved = await saveSiteEntryConfig(next);
-    setSiteConfig(saved);
+    setSiteConfig(next);
+    try {
+      const saved = await saveSiteEntryConfig(next);
+      setSiteConfig(saved);
+    } catch (err) {
+      if (!isQuotaExceededError(err)) {
+        throw err;
+      }
+      setFirestoreQuotaExceeded(true);
+    }
   };
 
   const handleChangeSexPassword = async (e: React.FormEvent) => {

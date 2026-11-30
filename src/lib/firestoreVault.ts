@@ -43,6 +43,35 @@ const SITE_CONFIG_PATH = 'siteConfig';
 const SITE_CONFIG_DOC_ID = 'entry';
 const SITE_CONFIG_CACHE_KEY = 'kiron_site_entry_cache_v1';
 const MIGRATION_FLAG_KEY = 'kiron_firestore_migrated_v1';
+const QUOTA_COOLDOWN_KEY = 'kiron_firestore_quota_cooldown_until_v1';
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+export function isFirestoreQuotaCooldownActive(): boolean {
+  try {
+    const raw = sessionStorage.getItem(QUOTA_COOLDOWN_KEY);
+    if (!raw) return false;
+    const until = Number(raw);
+    return Number.isFinite(until) && until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function markFirestoreQuotaCooldown(): void {
+  try {
+    sessionStorage.setItem(QUOTA_COOLDOWN_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearFirestoreQuotaCooldown(): void {
+  try {
+    sessionStorage.removeItem(QUOTA_COOLDOWN_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export const DEFAULT_SITE_ENTRY_CONFIG: SiteEntryConfig = {
   id: SITE_CONFIG_DOC_ID,
@@ -489,9 +518,14 @@ export async function saveProfileMediaDoc(
       void saveCachedMediaBlob(docId, blobForCache);
     }
 
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
+
     if (rawData.length <= INLINE_MEDIA_MAX_CHARS) {
       const payload = cleanProfileMediaPayload({ ...entry, id: docId }, rawData, 0);
       await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload);
+      clearFirestoreQuotaCooldown();
       onProgress?.(100);
       return { ...entry, id: docId, chunkCount: 0, dataUrl: rawData || undefined };
     }
@@ -525,12 +559,14 @@ export async function saveProfileMediaDoc(
       onProgress?.(Math.min(100, Math.round(12 + (batchEnd / totalChunks) * 88)));
     }
 
+    clearFirestoreQuotaCooldown();
     return { ...entry, id: docId, chunkCount: totalChunks, dataUrl: undefined };
   } catch (error) {
     if (error instanceof Error && error.message === 'VIDEO_TOO_LARGE') {
       throw error;
     }
     if (isQuotaExceededError(error)) {
+      markFirestoreQuotaCooldown();
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -584,6 +620,10 @@ export async function loadProfileMediaObjectUrl(
       throw new Error('CACHE_MISS');
     }
 
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
+
     try {
       const snap = await getDocs(
         query(
@@ -592,6 +632,7 @@ export async function loadProfileMediaObjectUrl(
           orderBy('index', 'asc')
         )
       );
+      clearFirestoreQuotaCooldown();
       const parts = snap.docs
         .map((d) => d.data() as { index: number; data: string })
         .sort((a, b) => a.index - b.index)
@@ -599,6 +640,7 @@ export async function loadProfileMediaObjectUrl(
       fullDataUrl = parts.join('');
     } catch (error) {
       if (isQuotaExceededError(error)) {
+        markFirestoreQuotaCooldown();
         throw new Error('QUOTA_EXCEEDED');
       }
       handleFirestoreError(error, OperationType.LIST, `${PROFILE_MEDIA_PATH}/${docId}/chunks`);
@@ -628,6 +670,9 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
   }
   mediaObjectUrlCache.delete(docId);
   void deleteCachedMediaBlob(docId);
+  if (isFirestoreQuotaCooldownActive()) {
+    throw new Error('QUOTA_EXCEEDED');
+  }
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
   try {
     const chunkSnap = await getDocs(
@@ -639,8 +684,10 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
       );
     }
     await deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId));
+    clearFirestoreQuotaCooldown();
   } catch (error) {
     if (isQuotaExceededError(error)) {
+      markFirestoreQuotaCooldown();
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -700,7 +747,11 @@ export async function updateProfileMediaDoc(
   };
 
   try {
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
     await updateDoc(doc(db, PROFILE_MEDIA_PATH, docId), patch);
+    clearFirestoreQuotaCooldown();
     options?.onProgress?.(100);
     return {
       ...updatedEntry,
@@ -715,6 +766,7 @@ export async function updateProfileMediaDoc(
     };
   } catch (error) {
     if (isQuotaExceededError(error)) {
+      markFirestoreQuotaCooldown();
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -814,6 +866,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 export async function flushPendingMediaOps(): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
   const ops = await loadPendingMediaOps();
   if (ops.length === 0) return;
 
@@ -840,6 +893,7 @@ export async function flushPendingMediaOps(): Promise<void> {
       }
     } catch (err) {
       if (isQuotaExceededError(err)) {
+        markFirestoreQuotaCooldown();
         // Still over quota today; leave remaining ops safely in IndexedDB outbox for next open
         break;
       }
@@ -868,6 +922,7 @@ export interface SharedVaultCallbacks {
 export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubscribe {
   const handleListenerError = (error: unknown, path: string) => {
     if (isQuotaExceededError(error)) {
+      markFirestoreQuotaCooldown();
       console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached data.`);
       callbacks.onQuotaExceeded?.();
       return;
@@ -953,6 +1008,9 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       orderBy('createdAt', 'desc')
     ),
     (snapshot) => {
+      if (!snapshot.metadata.fromCache) {
+        clearFirestoreQuotaCooldown();
+      }
       if (callbacks.onProfileMedia) {
         const list = snapshot.docs.map((d) => d.data() as ProfileMediaEntry);
         callbacks.onProfileMedia(list, {
@@ -1105,6 +1163,7 @@ export function subscribeToSiteEntryConfig(
     (error) => {
       const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
       if (isQuotaExceededError(error)) {
+        markFirestoreQuotaCooldown();
         console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached site config.`);
         onQuotaExceeded?.();
         return;

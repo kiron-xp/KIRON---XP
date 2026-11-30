@@ -85,6 +85,8 @@ export function handleFirestoreError(
 
 export async function testConnection(): Promise<void> {
   try {
+    if (sessionStorage.getItem('kiron_fb_probe_done_v1') === '1') return;
+    sessionStorage.setItem('kiron_fb_probe_done_v1', '1');
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {

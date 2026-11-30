@@ -558,44 +558,48 @@ export async function optimize4kImageForVault(
 
   const decoded = await decodeImageSource(file);
   try {
-    const scale = Math.min(maxDimension / decoded.width, maxDimension / decoded.height, 1);
-    const width = Math.max(1, Math.round(decoded.width * scale));
-    const height = Math.max(1, Math.round(decoded.height * scale));
+    const renderAtDimension = (limitDim: number, qualities: number[]): string | null => {
+      const scale = Math.min(limitDim / decoded.width, limitDim / decoded.height, 1);
+      const width = Math.max(1, Math.round(decoded.width * scale));
+      const height = Math.max(1, Math.round(decoded.height * scale));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      return await fileToBase64DataUrl(file);
-    }
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(decoded.source, 0, 0, width, height);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(decoded.source, 0, 0, width, height);
 
-    const encodeAtQuality = (quality: number): string => {
-      const webp = canvas.toDataURL('image/webp', quality);
-      if (webp.startsWith('data:image/webp')) return webp;
-      return canvas.toDataURL('image/jpeg', quality);
+      for (const q of qualities) {
+        const webp = canvas.toDataURL('image/webp', q);
+        const encoded = webp.startsWith('data:image/webp')
+          ? webp
+          : canvas.toDataURL('image/jpeg', q);
+        if (encoded.length <= inlineTargetChars) {
+          return encoded;
+        }
+      }
+      return null;
     };
 
-    // Preserve true 4K/HD pixel dimensions across quality steps so both display and download stay 4K
-    const qualities = [0.92, 0.87, 0.82];
-    let bestEncoded = '';
-    for (const q of qualities) {
-      bestEncoded = encodeAtQuality(q);
-      if (bestEncoded.length <= inlineTargetChars) {
-        return bestEncoded;
-      }
+    // Prefer true 4K if it fits in 1 doc; otherwise fall back smoothly to 2.5K / Full HD so photos don't multiply Firestore chunks
+    const candidates: Array<[number, number[]]> = [
+      [maxDimension, [0.9, 0.82, 0.74]],
+      [Math.min(maxDimension, 2560), [0.84, 0.74]],
+      [Math.min(maxDimension, 1920), [0.8, 0.72, 0.64]],
+    ];
+    for (const [dim, qs] of candidates) {
+      const hit = renderAtDimension(dim, qs);
+      if (hit) return hit;
     }
 
-    // Return high-quality 4K WebP (~0.88 quality) or original if original is even smaller
-    const hq4k = encodeAtQuality(0.88);
-    if (file.size <= 1600000) {
-      const raw = await fileToBase64DataUrl(file);
-      return raw.length < hq4k.length ? raw : hq4k;
-    }
-    return hq4k;
+    // Last-resort crisp 1440px fallback
+    const compact = renderAtDimension(1440, [0.75, 0.65, 0.55]);
+    if (compact) return compact;
+
+    return await fileToBase64DataUrl(file);
   } finally {
     decoded.cleanup();
   }
