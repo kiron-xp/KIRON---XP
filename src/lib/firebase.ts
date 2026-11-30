@@ -9,6 +9,10 @@ import {
   persistentMultipleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  markFirestoreDailyQuotaExhausted,
+  recordFirestoreReadUnits,
+} from './firestoreQuotaTracker';
 
 const app = initializeApp(firebaseConfig);
 
@@ -87,9 +91,13 @@ export async function testConnection(): Promise<void> {
   try {
     if (sessionStorage.getItem('kiron_fb_probe_done_v1') === '1') return;
     sessionStorage.setItem('kiron_fb_probe_done_v1', '1');
+    recordFirestoreReadUnits(1);
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('quota') || msg.includes('resource-exhausted') || msg.includes('resource_exhausted')) {
+      markFirestoreDailyQuotaExhausted();
+    } else if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
   }

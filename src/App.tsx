@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Database,
   Eye,
   EyeOff,
   FilePlus,
@@ -56,6 +57,11 @@ import {
   upsertEmailDoc,
   upsertNoteDoc,
 } from './lib/firestoreVault';
+import {
+  FirestoreDailyQuotaStatus,
+  getFirestoreDailyQuotaStatus,
+  subscribeFirestoreDailyQuota,
+} from './lib/firestoreQuotaTracker';
 import { getTranslations } from './lib/i18n';
 import {
   enqueuePendingMediaOp,
@@ -170,6 +176,9 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const [quotaStatus, setQuotaStatus] = useState<FirestoreDailyQuotaStatus>(() =>
+    getFirestoreDailyQuotaStatus()
+  );
   const [sexPassModalOpen, setSexPassModalOpen] = useState(false);
   const [sexCurrentPass, setSexCurrentPass] = useState('');
   const [sexNewPass, setSexNewPass] = useState('');
@@ -183,6 +192,12 @@ export default function App() {
   >(null);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
+
+  useEffect(() => {
+    return subscribeFirestoreDailyQuota((next) => {
+      setQuotaStatus(next);
+    });
+  }, []);
 
   useEffect(() => {
     if (activeTab !== 'add') {
@@ -1421,7 +1436,7 @@ export default function App() {
         })}
       </nav>
 
-      {/* SADIYA -> Change SEX Password Modal */}
+      {/* SADIYA -> Change SEX Password & Daily Quota Counter Modal */}
       {sexPassModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs"
@@ -1435,7 +1450,7 @@ export default function App() {
           <form
             onSubmit={handleChangeSexPassword}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-sm max-h-[92vh] overflow-y-auto rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -1448,8 +1463,8 @@ export default function App() {
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {lang === 'bn'
-                      ? 'SEX সেকশনে ঢোকার পাসওয়ার্ড পরিবর্তন করুন'
-                      : 'Change the password for opening SEX'}
+                      ? 'দৈনিক ফ্রি রিড লিমিট ও পাসওয়ার্ড সেটিংস'
+                      : 'Daily free read limit & SEX password'}
                   </p>
                 </div>
               </div>
@@ -1463,6 +1478,83 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {(() => {
+              const remainingPct = Math.max(
+                0,
+                Math.min(100, Math.round((quotaStatus.remaining / quotaStatus.limit) * 100))
+              );
+              const isEmpty = quotaStatus.remaining <= 0 || quotaStatus.exhausted;
+              const isLow = !isEmpty && remainingPct <= 25;
+              const barColor = isEmpty
+                ? 'bg-red-500'
+                : isLow
+                ? 'bg-amber-500'
+                : 'bg-emerald-500';
+              return (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/70 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>{lang === 'bn' ? 'দৈনিক ফ্রি রিড লিমিট' : 'Daily Free Read Limit'}</span>
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                      {remainingPct}%
+                    </span>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {lang === 'bn' ? 'বাকি আছে' : 'Remaining'}
+                      </div>
+                      <div
+                        className={`text-2xl font-extrabold tabular-nums leading-tight ${
+                          isEmpty
+                            ? 'text-red-600 dark:text-red-400'
+                            : isLow
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {quotaStatus.remaining.toLocaleString('en-US')}
+                      </div>
+                    </div>
+                    <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums space-y-0.5">
+                      <div>
+                        {lang === 'bn' ? 'মোট লিমিট: ' : 'Total: '}
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {quotaStatus.limit.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                      <div>
+                        {lang === 'bn' ? 'খরচ হয়েছে: ' : 'Used: '}
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {quotaStatus.used.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${barColor}`}
+                      style={{ width: `${remainingPct}%` }}
+                    />
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    {isEmpty
+                      ? lang === 'bn'
+                        ? 'আজকের ফ্রি রিড লিমিট শেষ হয়েছে। আগামীকাল দৈনিক কোটা রিসেট হলেই আবার ৫০,০০০ পাওয়া যাবে।'
+                        : 'Daily free read quota exhausted today. Resets automatically tomorrow.'
+                      : lang === 'bn'
+                      ? 'প্রতিটি ক্লাউড রিডে বাকি সংখ্যা কমবে (এই ডিভাইসের আনুমানিক হিসাব)। প্রতিদিন রিসেট হয়।'
+                      : 'Counts down on each cloud read from this device and resets daily.'}
+                  </p>
+                </div>
+              );
+            })()}
 
             <div className="space-y-3">
               <div>

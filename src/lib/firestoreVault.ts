@@ -26,6 +26,12 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  clearFirestoreDailyQuotaExhausted,
+  estimateDocReadUnits,
+  markFirestoreDailyQuotaExhausted,
+  recordFirestoreReadUnits,
+} from './firestoreQuotaTracker';
+import {
   deleteCachedMediaBlob,
   loadCachedMediaBlob,
   loadPendingMediaOps,
@@ -57,11 +63,14 @@ export function isFirestoreQuotaCooldownActive(): boolean {
   }
 }
 
-export function markFirestoreQuotaCooldown(): void {
+export function markFirestoreQuotaCooldown(isHardQuota: boolean = false): void {
   try {
     sessionStorage.setItem(QUOTA_COOLDOWN_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
   } catch {
     // ignore
+  }
+  if (isHardQuota) {
+    markFirestoreDailyQuotaExhausted();
   }
 }
 
@@ -71,6 +80,7 @@ export function clearFirestoreQuotaCooldown(): void {
   } catch {
     // ignore
   }
+  clearFirestoreDailyQuotaExhausted();
 }
 
 export const DEFAULT_SITE_ENTRY_CONFIG: SiteEntryConfig = {
@@ -566,7 +576,7 @@ export async function saveProfileMediaDoc(
       throw error;
     }
     if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown();
+      markFirestoreQuotaCooldown(isHardQuotaError(error));
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -632,6 +642,10 @@ export async function loadProfileMediaObjectUrl(
           orderBy('index', 'asc')
         )
       );
+      const readUnits = snap.empty
+        ? 1
+        : snap.docs.reduce((sum, d) => sum + estimateDocReadUnits(d.data()), 0);
+      recordFirestoreReadUnits(readUnits);
       clearFirestoreQuotaCooldown();
       const parts = snap.docs
         .map((d) => d.data() as { index: number; data: string })
@@ -640,7 +654,7 @@ export async function loadProfileMediaObjectUrl(
       fullDataUrl = parts.join('');
     } catch (error) {
       if (isQuotaExceededError(error)) {
-        markFirestoreQuotaCooldown();
+        markFirestoreQuotaCooldown(isHardQuotaError(error));
         throw new Error('QUOTA_EXCEEDED');
       }
       handleFirestoreError(error, OperationType.LIST, `${PROFILE_MEDIA_PATH}/${docId}/chunks`);
@@ -678,6 +692,7 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
     const chunkSnap = await getDocs(
       query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
     );
+    recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
     if (!chunkSnap.empty) {
       await Promise.all(
         chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
@@ -687,7 +702,7 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
     clearFirestoreQuotaCooldown();
   } catch (error) {
     if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown();
+      markFirestoreQuotaCooldown(isHardQuotaError(error));
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -713,6 +728,7 @@ export async function updateProfileMediaDoc(
       const chunkSnap = await getDocs(
         query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
       );
+      recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
       if (!chunkSnap.empty) {
         await Promise.all(
           chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
@@ -766,7 +782,7 @@ export async function updateProfileMediaDoc(
     };
   } catch (error) {
     if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown();
+      markFirestoreQuotaCooldown(isHardQuotaError(error));
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -837,6 +853,21 @@ export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Pr
   }
 }
 
+export function isHardQuotaError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const lower = msg.toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  return (
+    code === 'resource-exhausted' ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('resource_exhausted')
+  );
+}
+
 export function isQuotaExceededError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? '');
   const lower = msg.toLowerCase();
@@ -846,12 +877,9 @@ export function isQuotaExceededError(error: unknown): boolean {
       : '';
   return (
     msg === 'QUOTA_EXCEEDED' ||
-    code === 'resource-exhausted' ||
+    isHardQuotaError(error) ||
     code === 'unavailable' ||
     code === 'deadline-exceeded' ||
-    lower.includes('quota limit exceeded') ||
-    lower.includes('quota exceeded') ||
-    lower.includes('resource_exhausted') ||
     lower.includes('client is offline')
   );
 }
@@ -893,7 +921,7 @@ export async function flushPendingMediaOps(): Promise<void> {
       }
     } catch (err) {
       if (isQuotaExceededError(err)) {
-        markFirestoreQuotaCooldown();
+        markFirestoreQuotaCooldown(isHardQuotaError(err));
         // Still over quota today; leave remaining ops safely in IndexedDB outbox for next open
         break;
       }
@@ -920,9 +948,20 @@ export interface SharedVaultCallbacks {
 }
 
 export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubscribe {
+  const trackSnapshotReads = (snapshot: {
+    metadata: { fromCache: boolean };
+    docChanges: () => Array<{ doc: { data: () => unknown } }>;
+  }) => {
+    if (snapshot.metadata.fromCache) return;
+    const changes = snapshot.docChanges();
+    if (changes.length === 0) return;
+    const units = changes.reduce((sum, change) => sum + estimateDocReadUnits(change.doc.data()), 0);
+    recordFirestoreReadUnits(units);
+  };
+
   const handleListenerError = (error: unknown, path: string) => {
     if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown();
+      markFirestoreQuotaCooldown(isHardQuotaError(error));
       console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached data.`);
       callbacks.onQuotaExceeded?.();
       return;
@@ -933,6 +972,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubAccounts = onSnapshot(
     query(collection(db, ACCOUNTS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
     (snapshot) => {
+      trackSnapshotReads(snapshot);
       const list = snapshot.docs.map((d) => {
         const data = d.data() as AccountEntry;
         return data.accountName?.trim().toLowerCase() === 'user'
@@ -949,6 +989,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubEmails = onSnapshot(
     query(collection(db, EMAILS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
     (snapshot) => {
+      trackSnapshotReads(snapshot);
       const list = snapshot.docs.map((d) => d.data() as EmailEntry);
       callbacks.onEmails(list, { fromCache: snapshot.metadata.fromCache });
     },
@@ -960,6 +1001,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubNotes = onSnapshot(
     query(collection(db, NOTES_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
     (snapshot) => {
+      trackSnapshotReads(snapshot);
       const list = snapshot.docs.map((d) => d.data() as NoteEntry);
       callbacks.onNotes(list, { fromCache: snapshot.metadata.fromCache });
     },
@@ -971,6 +1013,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubSheets = onSnapshot(
     query(collection(db, SHEETS_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
     (snapshot) => {
+      trackSnapshotReads(snapshot);
       const list = snapshot.docs.map((d) =>
         firestoreDocToSheet(d.data() as Record<string, unknown>)
       );
@@ -984,6 +1027,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubRecovery = onSnapshot(
     query(collection(db, RECOVERY_PATH), where('code', '>=', '')),
     (snapshot) => {
+      trackSnapshotReads(snapshot);
       if (snapshot.docs.length > 0) {
         const list = snapshot.docs.map((d) => d.data() as RecoveryCode);
         callbacks.onRecoveryCodes(list, { fromCache: snapshot.metadata.fromCache });
@@ -1008,6 +1052,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       orderBy('createdAt', 'desc')
     ),
     (snapshot) => {
+      trackSnapshotReads(snapshot);
       if (!snapshot.metadata.fromCache) {
         clearFirestoreQuotaCooldown();
       }
@@ -1150,6 +1195,10 @@ export function subscribeToSiteEntryConfig(
   return onSnapshot(
     doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID),
     (snapshot) => {
+      if (!snapshot.metadata.fromCache && snapshot.exists()) {
+        recordFirestoreReadUnits(estimateDocReadUnits(snapshot.data()));
+        clearFirestoreQuotaCooldown();
+      }
       if (!snapshot.exists()) return;
       const raw = snapshot.data() as Partial<SiteEntryConfig>;
       const next: SiteEntryConfig = {
@@ -1163,7 +1212,7 @@ export function subscribeToSiteEntryConfig(
     (error) => {
       const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
       if (isQuotaExceededError(error)) {
-        markFirestoreQuotaCooldown();
+        markFirestoreQuotaCooldown(isHardQuotaError(error));
         console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached site config.`);
         onQuotaExceeded?.();
         return;
