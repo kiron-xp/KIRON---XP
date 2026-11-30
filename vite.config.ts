@@ -9,7 +9,14 @@ export default defineConfig(() => {
   const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
   const githubPagesBase =
     repoName && !repoName.endsWith('.github.io') ? `/${repoName}/` : '/';
-  const basePath = process.env.GITHUB_ACTIONS ? githubPagesBase : '/';
+  const explicitBase = process.env.VITE_BASE_PATH?.trim();
+  const basePath = explicitBase
+    ? explicitBase.endsWith('/')
+      ? explicitBase
+      : `${explicitBase}/`
+    : process.env.GITHUB_ACTIONS
+    ? githubPagesBase
+    : '/';
 
   return {
     base: basePath,
