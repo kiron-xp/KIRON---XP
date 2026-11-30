@@ -6,6 +6,57 @@ const STORE_NAME = 'profileMedia';
 const BLOB_STORE_NAME = 'mediaBlobs';
 const PENDING_SYNC_STORE = 'pendingSync';
 const CACHE_KEY = 'all';
+const MEDIA_FAST_CACHE_KEY = 'kiron_media_fast_cache_v1';
+const MAX_FAST_CACHE_CHARS = 1500000;
+
+export function loadFastCachedProfileMedia(): ProfileMediaEntry[] {
+  try {
+    const raw = localStorage.getItem(MEDIA_FAST_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ProfileMediaEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFastCachedProfileMedia(items: ProfileMediaEntry[]): void {
+  try {
+    const slimWithThumbs = items.map((item) => {
+      const keepInline = typeof item.dataUrl === 'string' && item.dataUrl.length <= 45000;
+      const keepThumb =
+        typeof item.thumbnailDataUrl === 'string' && item.thumbnailDataUrl.length <= 90000;
+      return {
+        ...item,
+        dataUrl: keepInline ? item.dataUrl : undefined,
+        thumbnailDataUrl: keepThumb ? item.thumbnailDataUrl : undefined,
+      };
+    });
+    const encodedThumbs = JSON.stringify(slimWithThumbs);
+    if (encodedThumbs.length <= MAX_FAST_CACHE_CHARS) {
+      localStorage.setItem(MEDIA_FAST_CACHE_KEY, encodedThumbs);
+      return;
+    }
+
+    const metaOnly = items.map((item) => ({
+      ...item,
+      dataUrl: undefined,
+      thumbnailDataUrl: undefined,
+    }));
+    localStorage.setItem(MEDIA_FAST_CACHE_KEY, JSON.stringify(metaOnly));
+  } catch {
+    try {
+      const metaOnly = items.map((item) => ({
+        ...item,
+        dataUrl: undefined,
+        thumbnailDataUrl: undefined,
+      }));
+      localStorage.setItem(MEDIA_FAST_CACHE_KEY, JSON.stringify(metaOnly));
+    } catch {
+      // ignore localStorage quota overflow
+    }
+  }
+}
 
 export type PendingMediaOp =
   | {
@@ -63,6 +114,7 @@ export async function loadCachedProfileMedia(): Promise<ProfileMediaEntry[]> {
 }
 
 export async function saveCachedProfileMedia(items: ProfileMediaEntry[]): Promise<void> {
+  saveFastCachedProfileMedia(items);
   try {
     const db = await openMediaCacheDb();
     await new Promise<void>((resolve) => {

@@ -836,13 +836,18 @@ export async function flushPendingMediaOps(): Promise<void> {
   }
 }
 
+export interface SnapshotMeta {
+  fromCache?: boolean;
+  isDelta?: boolean;
+}
+
 export interface SharedVaultCallbacks {
-  onAccounts: (accounts: AccountEntry[]) => void;
-  onEmails: (emails: EmailEntry[]) => void;
-  onNotes: (notes: NoteEntry[]) => void;
-  onSheets: (sheets: SheetEntry[]) => void;
-  onRecoveryCodes: (codes: RecoveryCode[]) => void;
-  onProfileMedia?: (items: ProfileMediaEntry[], options?: { isDelta?: boolean }) => void;
+  onAccounts: (accounts: AccountEntry[], meta?: SnapshotMeta) => void;
+  onEmails: (emails: EmailEntry[], meta?: SnapshotMeta) => void;
+  onNotes: (notes: NoteEntry[], meta?: SnapshotMeta) => void;
+  onSheets: (sheets: SheetEntry[], meta?: SnapshotMeta) => void;
+  onRecoveryCodes: (codes: RecoveryCode[], meta?: SnapshotMeta) => void;
+  onProfileMedia?: (items: ProfileMediaEntry[], options?: SnapshotMeta) => void;
   profileMediaSinceCreatedAt?: number;
   onQuotaExceeded?: () => void;
 }
@@ -866,7 +871,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
           ? { ...data, accountName: '' }
           : data;
       });
-      callbacks.onAccounts(list);
+      callbacks.onAccounts(list, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
       handleListenerError(error, ACCOUNTS_PATH);
@@ -877,7 +882,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
     query(collection(db, EMAILS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
     (snapshot) => {
       const list = snapshot.docs.map((d) => d.data() as EmailEntry);
-      callbacks.onEmails(list);
+      callbacks.onEmails(list, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
       handleListenerError(error, EMAILS_PATH);
@@ -888,7 +893,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
     query(collection(db, NOTES_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
     (snapshot) => {
       const list = snapshot.docs.map((d) => d.data() as NoteEntry);
-      callbacks.onNotes(list);
+      callbacks.onNotes(list, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
       handleListenerError(error, NOTES_PATH);
@@ -901,7 +906,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       const list = snapshot.docs.map((d) =>
         firestoreDocToSheet(d.data() as Record<string, unknown>)
       );
-      callbacks.onSheets(list);
+      callbacks.onSheets(list, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
       handleListenerError(error, SHEETS_PATH);
@@ -913,7 +918,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
     (snapshot) => {
       if (snapshot.docs.length > 0) {
         const list = snapshot.docs.map((d) => d.data() as RecoveryCode);
-        callbacks.onRecoveryCodes(list);
+        callbacks.onRecoveryCodes(list, { fromCache: snapshot.metadata.fromCache });
       }
     },
     (error) => {
@@ -937,7 +942,10 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
     (snapshot) => {
       if (callbacks.onProfileMedia) {
         const list = snapshot.docs.map((d) => d.data() as ProfileMediaEntry);
-        callbacks.onProfileMedia(list, { isDelta: isDeltaMediaQuery });
+        callbacks.onProfileMedia(list, {
+          isDelta: isDeltaMediaQuery,
+          fromCache: snapshot.metadata.fromCache,
+        });
       }
     },
     (error) => {

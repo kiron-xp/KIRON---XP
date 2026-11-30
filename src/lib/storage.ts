@@ -2,9 +2,42 @@ import { Language, ProfileSummary, StoredProfileRecord, StoredVaultRecord, Theme
 import { decryptPayload, encryptPayload, generateRecoveryCodes } from './crypto/vaultCrypto';
 
 const VAULT_STORAGE_KEY = 'prohori_vault_v1';
+const VAULT_FAST_CACHE_KEY = 'kiron_vault_fast_cache_v1';
 const PROFILES_STORAGE_KEY = 'prohori_profiles_v1';
 const LANG_STORAGE_KEY = 'prohori_lang_v1';
 const THEME_STORAGE_KEY = 'prohori_theme_v1';
+
+export function loadFastVaultSnapshot(): VaultData | null {
+  try {
+    const raw = localStorage.getItem(VAULT_FAST_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<VaultData>;
+    if (!Array.isArray(parsed.accounts)) return null;
+    return {
+      accounts: parsed.accounts,
+      recoveryCodes:
+        Array.isArray(parsed.recoveryCodes) && parsed.recoveryCodes.length > 0
+          ? parsed.recoveryCodes
+          : generateRecoveryCodes(8),
+      notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+      emails: Array.isArray(parsed.emails) ? parsed.emails : [],
+      sheets: Array.isArray(parsed.sheets) ? parsed.sheets : [],
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveFastVaultSnapshot(vault: VaultData): void {
+  try {
+    const { profileMedia: _omittedMedia, ...snapshot } = vault;
+    void _omittedMedia;
+    localStorage.setItem(VAULT_FAST_CACHE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function createInitialVault(): VaultData {
   return {

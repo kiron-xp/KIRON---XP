@@ -47,6 +47,7 @@ type IncomingSharedMedia = ReceivedSharePayload & {
 interface SecurityBackupViewProps {
   t: Translations;
   profileMedia: ProfileMediaEntry[];
+  mediaHydrated?: boolean;
   openAddNonce?: number;
   quotaExceeded?: boolean;
   incomingSharedMedia?: IncomingSharedMedia | null;
@@ -218,6 +219,7 @@ function formatMediaDate(ts: number): string {
 export function SecurityBackupView({
   t,
   profileMedia,
+  mediaHydrated = true,
   openAddNonce = 0,
   quotaExceeded = false,
   incomingSharedMedia = null,
@@ -228,7 +230,25 @@ export function SecurityBackupView({
 }: SecurityBackupViewProps) {
   // Gallery & Media Vault state (upload panel opened via XP - 4 menu)
   const [uploadPanelOpen, setUploadPanelOpen] = useState(false);
-  const [filterKind, setFilterKind] = useState<ProfileMediaKind>('apk');
+  const [filterKind, setFilterKind] = useState<ProfileMediaKind>(() => {
+    const saved = sessionStorage.getItem('kiron_profile_filter_kind_v1');
+    if (
+      saved === 'apk' ||
+      saved === 'photo' ||
+      saved === 'video' ||
+      saved === 'screenshot' ||
+      saved === 'number' ||
+      saved === 'voice'
+    ) {
+      return saved;
+    }
+    return 'apk';
+  });
+  useEffect(() => {
+    if (filterKind !== 'adult') {
+      sessionStorage.setItem('kiron_profile_filter_kind_v1', filterKind);
+    }
+  }, [filterKind]);
   const [mediaSearchQuery, setMediaSearchQuery] = useState('');
   const [pendingUpload, setPendingUpload] = useState<PendingMediaUpload | null>(null);
   const [numberFormOpen, setNumberFormOpen] = useState(false);
@@ -575,34 +595,36 @@ export function SecurityBackupView({
 
     let cancelled = false;
     const loadNextBatch = async () => {
-      for (const item of targets) {
-        if (cancelled) break;
-        if (mediaUrlsRef.current[item.id] || loadingMediaIdsRef.current[item.id]) continue;
-        const isLazyMedia =
-          item.kind === 'video' || item.kind === 'voice' || isVideoMediaEntry(item);
-        if (!isLazyMedia) {
-          loadingMediaIdsRef.current[item.id] = true;
-          setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
-        }
-        try {
-          const url = await loadProfileMediaObjectUrl(item, {
-            cacheOnly: isLazyMedia || quotaExceeded,
-          });
-          if (!cancelled) {
-            mediaUrlsRef.current[item.id] = url;
-            setMediaUrls((prev) => ({ ...prev, [item.id]: url }));
-          }
-        } catch {
-          // ignore cache miss or fetch error for individual item
-        } finally {
+      await Promise.all(
+        targets.map(async (item) => {
+          if (cancelled) return;
+          if (mediaUrlsRef.current[item.id] || loadingMediaIdsRef.current[item.id]) return;
+          const isLazyMedia =
+            item.kind === 'video' || item.kind === 'voice' || isVideoMediaEntry(item);
           if (!isLazyMedia) {
-            loadingMediaIdsRef.current[item.id] = false;
+            loadingMediaIdsRef.current[item.id] = true;
+            setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
+          }
+          try {
+            const url = await loadProfileMediaObjectUrl(item, {
+              cacheOnly: isLazyMedia || quotaExceeded,
+            });
             if (!cancelled) {
-              setLoadingMediaIds((prev) => ({ ...prev, [item.id]: false }));
+              mediaUrlsRef.current[item.id] = url;
+              setMediaUrls((prev) => ({ ...prev, [item.id]: url }));
+            }
+          } catch {
+            // ignore cache miss or fetch error for individual item
+          } finally {
+            if (!isLazyMedia) {
+              loadingMediaIdsRef.current[item.id] = false;
+              if (!cancelled) {
+                setLoadingMediaIds((prev) => ({ ...prev, [item.id]: false }));
+              }
             }
           }
-        }
-      }
+        })
+      );
     };
 
     void loadNextBatch();
@@ -904,9 +926,10 @@ export function SecurityBackupView({
             : kind === 'adult'
             ? 'SEX'
             : kind.toUpperCase());
-        const resolvedTitle = isImageLike
-          ? customTitle.slice(0, 160)
-          : (customTitle || fallbackTitle).slice(0, 160);
+        const resolvedTitle =
+          isImageLike || kind === 'video'
+            ? customTitle.slice(0, 160)
+            : (customTitle || fallbackTitle).slice(0, 160);
 
         const dataMimeMatch = rawDataUrl.match(/^data:([^;]+);/i);
         const resolvedMimeType =
@@ -1355,7 +1378,7 @@ export function SecurityBackupView({
           onUpdateProfileMedia(
             {
               ...item,
-              title: cleanTitle || item.title,
+              title: isVoicePost ? cleanTitle || item.title : cleanTitle,
               category: isVoicePost ? editingPhotoPost.category || undefined : item.category,
               note: cleanCaption,
               thumbnailDataUrl: isVoicePost
@@ -2327,18 +2350,22 @@ export function SecurityBackupView({
 
         {/* Category Content */}
         {categoryItems.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-              {t.mediaEmptyTitle}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              {filterKind === 'adult'
-                ? t.mediaAdultEmptyDesc
-                : filterKind === 'voice'
-                ? t.mediaVoiceEmptyDesc
-                : t.mediaEmptyDesc}
-            </p>
-          </div>
+          !mediaHydrated ? (
+            <div className="h-32" aria-hidden="true" />
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                {t.mediaEmptyTitle}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                {filterKind === 'adult'
+                  ? t.mediaAdultEmptyDesc
+                  : filterKind === 'voice'
+                  ? t.mediaVoiceEmptyDesc
+                  : t.mediaEmptyDesc}
+              </p>
+            </div>
+          )
         ) : (filterKind === 'photo' || filterKind === 'screenshot'
             ? photoPosts.length === 0
             : filterKind === 'adult'
@@ -3517,6 +3544,194 @@ export function SecurityBackupView({
               );
             })}
           </div>
+        ) : filterKind === 'video' ? (
+          <div className="max-w-2xl mx-auto space-y-4">
+            {filteredCategoryItems.map((item) => {
+              const isConfirming = confirmDeleteId === item.id;
+              const isDownloading = Boolean(downloadingIds[item.id]);
+              const resolvedSrc =
+                item.dataUrl || mediaUrls[item.id] || getCachedProfileMediaObjectUrl(item.id);
+              const isLoadingMedia = Boolean(loadingMediaIds[item.id]);
+
+              return (
+                <article
+                  key={item.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs"
+                >
+                  {/* Auto Header: MD KIRON MONDAL + Pencil Menu (Edit / Download / Delete), Title above Caption */}
+                  <div className="px-4 py-3 space-y-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                        MD KIRON MONDAL
+                      </h3>
+
+                      <div className="relative shrink-0" data-photo-menu>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenPhotoMenuId((prev) => (prev === item.id ? null : item.id))
+                          }
+                          aria-expanded={openPhotoMenuId === item.id}
+                          aria-haspopup="menu"
+                          title={t.editAccount}
+                          aria-label={t.editAccount}
+                          className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
+                            openPhotoMenuId === item.id
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
+                          }`}
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+
+                        {openPhotoMenuId === item.id && (
+                          <div
+                            role="menu"
+                            className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                          >
+                            {onUpdateProfileMedia && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenPhotoMenuId(null);
+                                  openEditPhotoPostModal({
+                                    groupKey: item.id,
+                                    items: [item],
+                                    title: item.title ?? '',
+                                    note: item.note ?? '',
+                                  });
+                                }}
+                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>{t.editAccount}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isDownloading}
+                              onClick={() => {
+                                setOpenPhotoMenuId(null);
+                                void handleDownloadMedia(item);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-60 text-left transition-colors whitespace-nowrap"
+                            >
+                              {isDownloading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {isDownloading ? t.mediaDownloadingApk : t.mediaDownloadBtn}
+                              </span>
+                            </button>
+
+                            <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenPhotoMenuId(null);
+                                setConfirmDeleteId(isConfirming ? null : item.id);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left transition-colors whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{t.deleteAccount}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {item.title && (
+                      <p className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-300 break-words">
+                        {item.title}
+                      </p>
+                    )}
+
+                    {item.note && (
+                      <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white break-words leading-snug whitespace-pre-wrap">
+                        {item.note}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Full uncropped video display + fullscreen lightbox */}
+                  <div
+                    className={`relative bg-black flex items-center justify-center min-h-[200px] overflow-hidden ${
+                      isConfirming ? '' : 'rounded-b-xl'
+                    }`}
+                  >
+                    {resolvedSrc ? (
+                      <video
+                        src={resolvedSrc}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-auto max-h-[560px] object-contain bg-black"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleLoadChunkedVideo(item)}
+                        disabled={isLoadingMedia}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                      >
+                        {isLoadingMedia ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Play className="w-4 h-4" />
+                        )}
+                        <span>{isLoadingMedia ? t.mediaLoadingVideo : t.mediaPlayVideoBtn}</span>
+                      </button>
+                    )}
+                    {resolvedSrc && (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxItem(item)}
+                        aria-label="Fullscreen video"
+                        className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-slate-950/75 hover:bg-slate-900 text-white opacity-90 hover:opacity-100 transition-opacity"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {isConfirming && (
+                    <div className="m-3 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs">
+                      <span className="text-red-700 dark:text-red-200 font-medium">
+                        {t.mediaDeleteConfirm}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onDeleteProfileMedia(item.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                        >
+                          {t.confirmDelete}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200"
+                        >
+                          {t.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
             {filteredCategoryItems.map((item) => {
@@ -4080,6 +4295,8 @@ export function SecurityBackupView({
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 {editingPhotoPost.items[0]?.kind === 'voice' ? (
                   <Mic className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                ) : editingPhotoPost.items[0]?.kind === 'video' ? (
+                  <Film className="w-4 h-4 text-violet-600 dark:text-violet-400" />
                 ) : (
                   <Edit3 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 )}
@@ -4088,6 +4305,10 @@ export function SecurityBackupView({
                     ? t.secondsShort === 'সে.'
                       ? 'VOICE এডিট করুন'
                       : 'Edit VOICE'
+                    : editingPhotoPost.items[0]?.kind === 'video'
+                    ? t.secondsShort === 'সে.'
+                      ? 'ভিডিও এডিট করুন'
+                      : 'Edit Video'
                     : t.mediaPhotoEditTitle}
                 </span>
               </h3>

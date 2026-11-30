@@ -55,6 +55,7 @@ import { getTranslations } from './lib/i18n';
 import {
   enqueuePendingMediaOp,
   loadCachedProfileMedia,
+  loadFastCachedProfileMedia,
   loadPendingMediaOps,
   PendingMediaOp,
   removePendingMediaOp,
@@ -65,10 +66,12 @@ import {
   compressImageForVault,
   createInitialVault,
   ensureMainProfileSeeded,
+  loadFastVaultSnapshot,
   loadLanguagePreference,
   loadStoredVaultRecord,
   loadThemePreference,
   resetEntireVault,
+  saveFastVaultSnapshot,
   saveLanguagePreference,
   savePasswordProfileVault,
   saveThemePreference,
@@ -115,13 +118,41 @@ export default function App() {
   const [isEncrypted, setIsEncrypted] = useState<boolean>(initialRecord.encrypted);
   const [isLocked, setIsLocked] = useState<boolean>(initialRecord.encrypted);
   const [activePassphrase, setActivePassphrase] = useState<string | null>(null);
-  const [vault, setVault] = useState<VaultData>(() =>
-    initialRecord.encrypted
-      ? createInitialVault()
-      : initialRecord.data ?? createInitialVault()
+  const [vault, setVault] = useState<VaultData>(() => {
+    if (initialRecord.encrypted) {
+      return createInitialVault();
+    }
+    const fastVault = loadFastVaultSnapshot();
+    const baseVault =
+      fastVault &&
+      (fastVault.accounts.length > 0 ||
+        (fastVault.emails?.length ?? 0) > 0 ||
+        (fastVault.notes?.length ?? 0) > 0 ||
+        (fastVault.sheets?.length ?? 0) > 0)
+        ? fastVault
+        : initialRecord.data ?? createInitialVault();
+    const fastMedia = loadFastCachedProfileMedia();
+    return fastMedia.length > 0
+      ? { ...baseVault, profileMedia: dedupeById(fastMedia) }
+      : baseVault;
+  });
+  const [mediaCacheReady, setMediaCacheReady] = useState<boolean>(() =>
+    initialRecord.encrypted ? true : false
   );
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('vault');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    const saved = sessionStorage.getItem('kiron_active_tab_v1');
+    if (
+      saved === 'vault' ||
+      saved === 'email' ||
+      saved === 'verify' ||
+      saved === 'security' ||
+      saved === 'site-settings'
+    ) {
+      return saved;
+    }
+    return 'vault';
+  });
   const [emailAddNonce, setEmailAddNonce] = useState(0);
   const [noteAddNonce, setNoteAddNonce] = useState(0);
   const [mediaAddNonce, setMediaAddNonce] = useState(0);
@@ -136,6 +167,12 @@ export default function App() {
   >(null);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
+
+  useEffect(() => {
+    if (activeTab !== 'add') {
+      sessionStorage.setItem('kiron_active_tab_v1', activeTab);
+    }
+  }, [activeTab]);
 
   const t = getTranslations(lang);
 
@@ -170,17 +207,48 @@ export default function App() {
     return Array.from(mergedMap.values()).sort((a, b) => b.createdAt - a.createdAt);
   };
 
+  const mergeProfileMediaEntries = (
+    primary: ProfileMediaEntry[],
+    secondary: ProfileMediaEntry[]
+  ): ProfileMediaEntry[] => {
+    const map = new Map<string, ProfileMediaEntry>();
+    for (const item of secondary) {
+      map.set(sanitizeDocId(item.id), item);
+    }
+    for (const item of primary) {
+      const id = sanitizeDocId(item.id);
+      const existing = map.get(id);
+      if (!existing) {
+        map.set(id, item);
+      } else {
+        const usePrimary = (item.updatedAt || item.createdAt) >= (existing.updatedAt || existing.createdAt);
+        const winner = usePrimary ? item : existing;
+        const loser = usePrimary ? existing : item;
+        map.set(id, {
+          ...winner,
+          dataUrl: winner.dataUrl ?? loser.dataUrl,
+          thumbnailDataUrl: winner.thumbnailDataUrl ?? loser.thumbnailDataUrl,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+  };
+
   useEffect(() => {
     let active = true;
     void Promise.all([loadCachedProfileMedia(), loadPendingMediaOps()]).then(
       ([cached, ops]) => {
         if (!active) return;
         const reconciled = reconcileWithPendingOps(cached, ops);
+        setMediaCacheReady(true);
         if (reconciled.length === 0) return;
-        setVault((prev) => {
-          if ((prev.profileMedia?.length ?? 0) > 0) return prev;
-          return { ...prev, profileMedia: dedupeById(reconciled) };
-        });
+        setVault((prev) => ({
+          ...prev,
+          profileMedia: reconcileWithPendingOps(
+            mergeProfileMediaEntries(prev.profileMedia ?? [], reconciled),
+            ops
+          ),
+        }));
       }
     );
     return () => {
@@ -204,14 +272,18 @@ export default function App() {
       if (!active) return;
       if (seeded) {
         setActiveProfile({ name: seeded.name, password: seeded.password });
-        setVault((prev) => ({
-          ...seeded.data,
-          profileMedia: prev.profileMedia,
-          accounts: prev.accounts.length > 0 ? prev.accounts : seeded.data.accounts,
-          emails: (prev.emails?.length ?? 0) > 0 ? prev.emails : seeded.data.emails,
-          notes: (prev.notes?.length ?? 0) > 0 ? prev.notes : seeded.data.notes,
-          sheets: (prev.sheets?.length ?? 0) > 0 ? prev.sheets : seeded.data.sheets,
-        }));
+        setVault((prev) => {
+          const next: VaultData = {
+            ...seeded.data,
+            profileMedia: prev.profileMedia,
+            accounts: prev.accounts.length > 0 ? prev.accounts : seeded.data.accounts,
+            emails: (prev.emails?.length ?? 0) > 0 ? prev.emails : seeded.data.emails,
+            notes: (prev.notes?.length ?? 0) > 0 ? prev.notes : seeded.data.notes,
+            sheets: (prev.sheets?.length ?? 0) > 0 ? prev.sheets : seeded.data.sheets,
+          };
+          saveFastVaultSnapshot(next);
+          return next;
+        });
         void migrateLocalDataToFirestoreOnce(seeded.data);
       } else if (initialRecord.data) {
         void migrateLocalDataToFirestoreOnce(initialRecord.data);
@@ -234,10 +306,14 @@ export default function App() {
       if (cancelled) return;
 
       const reconciled = reconcileWithPendingOps(cached, ops);
+      setMediaCacheReady(true);
       if (reconciled.length > 0) {
         setVault((prev) => ({
           ...prev,
-          profileMedia: dedupeById(reconciled),
+          profileMedia: reconcileWithPendingOps(
+            mergeProfileMediaEntries(prev.profileMedia ?? [], reconciled),
+            ops
+          ),
         }));
       }
 
@@ -252,33 +328,72 @@ export default function App() {
 
       unsubscribe = subscribeToSharedVault({
         profileMediaSinceCreatedAt: maxCachedCreatedAt,
-        onAccounts: (accounts) => {
-          setVault((prev) => ({ ...prev, accounts: dedupeById(accounts), updatedAt: Date.now() }));
+        onAccounts: (accounts, meta) => {
+          setVault((prev) => {
+            if (meta?.fromCache && accounts.length === 0 && prev.accounts.length > 0) {
+              return prev;
+            }
+            const next = { ...prev, accounts: dedupeById(accounts), updatedAt: Date.now() };
+            saveFastVaultSnapshot(next);
+            return next;
+          });
         },
-        onEmails: (emails) => {
-          setVault((prev) => ({ ...prev, emails: dedupeById(emails), updatedAt: Date.now() }));
+        onEmails: (emails, meta) => {
+          setVault((prev) => {
+            if (meta?.fromCache && emails.length === 0 && (prev.emails?.length ?? 0) > 0) {
+              return prev;
+            }
+            const next = { ...prev, emails: dedupeById(emails), updatedAt: Date.now() };
+            saveFastVaultSnapshot(next);
+            return next;
+          });
         },
-        onNotes: (notes) => {
-          setVault((prev) => ({ ...prev, notes: dedupeById(notes), updatedAt: Date.now() }));
+        onNotes: (notes, meta) => {
+          setVault((prev) => {
+            if (meta?.fromCache && notes.length === 0 && (prev.notes?.length ?? 0) > 0) {
+              return prev;
+            }
+            const next = { ...prev, notes: dedupeById(notes), updatedAt: Date.now() };
+            saveFastVaultSnapshot(next);
+            return next;
+          });
         },
-        onSheets: (sheets) => {
-          setVault((prev) => ({ ...prev, sheets: dedupeById(sheets), updatedAt: Date.now() }));
+        onSheets: (sheets, meta) => {
+          setVault((prev) => {
+            if (meta?.fromCache && sheets.length === 0 && (prev.sheets?.length ?? 0) > 0) {
+              return prev;
+            }
+            const next = { ...prev, sheets: dedupeById(sheets), updatedAt: Date.now() };
+            saveFastVaultSnapshot(next);
+            return next;
+          });
         },
-        onRecoveryCodes: (recoveryCodes) => {
-          setVault((prev) => ({
-            ...prev,
-            recoveryCodes: dedupeById(recoveryCodes),
-            updatedAt: Date.now(),
-          }));
+        onRecoveryCodes: (recoveryCodes, meta) => {
+          setVault((prev) => {
+            if (meta?.fromCache && recoveryCodes.length === 0 && prev.recoveryCodes.length > 0) {
+              return prev;
+            }
+            const next = {
+              ...prev,
+              recoveryCodes: dedupeById(recoveryCodes),
+              updatedAt: Date.now(),
+            };
+            saveFastVaultSnapshot(next);
+            return next;
+          });
         },
         onProfileMedia: (incomingMedia, options) => {
           setFirestoreQuotaExceeded(false);
           void loadPendingMediaOps().then((currentOps) => {
             if (cancelled) return;
             setVault((prev) => {
+              const prevMedia = prev.profileMedia ?? [];
+              if (!options?.isDelta && options?.fromCache && incomingMedia.length === 0 && prevMedia.length > 0) {
+                return prev;
+              }
               const baseList = options?.isDelta
-                ? dedupeById([...incomingMedia, ...(prev.profileMedia ?? [])])
-                : dedupeById(incomingMedia);
+                ? mergeProfileMediaEntries(incomingMedia, prevMedia)
+                : mergeProfileMediaEntries(incomingMedia, []);
               const nextMedia = reconcileWithPendingOps(baseList, currentOps);
               void saveCachedProfileMedia(nextMedia);
               return {
@@ -448,6 +563,7 @@ export default function App() {
 
   const persistVault = async (nextVault: VaultData, pass: string | null = activePassphrase) => {
     setVault(nextVault);
+    saveFastVaultSnapshot(nextVault);
     const { profileMedia: _omittedMedia, ...localVaultPayload } = nextVault;
     void _omittedMedia;
     if (activeProfile) {
@@ -1134,6 +1250,7 @@ export default function App() {
             <SecurityBackupView
               t={t}
               profileMedia={vault.profileMedia ?? []}
+              mediaHydrated={mediaCacheReady}
               openAddNonce={mediaAddNonce}
               quotaExceeded={firestoreQuotaExceeded}
               incomingSharedMedia={pendingSharedMedia}
