@@ -237,6 +237,7 @@ const MAIN_PROFILE_PASSWORD = 'E5H2b!f@UKg%wz6';
 const CUSTOM_PROFILE_PASS_FLAG = 'prohori_custom_pass_set';
 const SESSION_PROFILE_PASS_KEY = 'kiron_active_profile_pass';
 const SITE_PASS_HASH_KEY = 'kiron_site_pass_hash_v2';
+const SEX_PASS_HASH_KEY = 'kiron_sex_pass_hash_v1';
 
 export async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
@@ -263,6 +264,32 @@ export async function verifySiteEntryPassword(
   }
   const inputHash = await sha256Hex(trimmed);
   return inputHash === savedHash;
+}
+
+export async function verifySexEntryPassword(
+  input: string,
+  remoteHash?: string
+): Promise<boolean> {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  if (remoteHash && remoteHash.length >= 32) {
+    const inputHash = await sha256Hex(trimmed);
+    return inputHash === remoteHash;
+  }
+  const savedHash = localStorage.getItem(SEX_PASS_HASH_KEY);
+  if (!savedHash) {
+    return trimmed === '2580';
+  }
+  const inputHash = await sha256Hex(trimmed);
+  return inputHash === savedHash;
+}
+
+export function saveLocalSexPassHash(hash: string): void {
+  try {
+    localStorage.setItem(SEX_PASS_HASH_KEY, hash);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function changeSiteEntryPassword(

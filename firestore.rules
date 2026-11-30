@@ -140,7 +140,7 @@ service cloud.firestore {
           'whatsappUrl2', 'telegramUrl2',
           'showSocialLinks', 'showLogo', 'overlayOpacity', 'wallpaperDataUrl',
           'insideWallpaperDataUrl', 'insideOverlayOpacity',
-          'entryPasswordHash', 'updatedAt'
+          'entryPasswordHash', 'sexPasswordHash', 'updatedAt'
         ])
         && data.id == configId
         && data.headerTitle is string && data.headerTitle.size() <= 80
@@ -165,6 +165,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'insideWallpaperDataUrl', 750000)
         && (!('insideOverlayOpacity' in data) || (data.insideOverlayOpacity is number && data.insideOverlayOpacity >= 0 && data.insideOverlayOpacity <= 80))
         && isValidOptionalString(data, 'entryPasswordHash', 128)
+        && isValidOptionalString(data, 'sexPasswordHash', 128)
         && data.updatedAt is number && data.updatedAt > 0;
     }
 
@@ -287,7 +288,7 @@ service cloud.firestore {
           'whatsappUrl2', 'telegramUrl2',
           'showSocialLinks', 'showLogo', 'overlayOpacity', 'wallpaperDataUrl',
           'insideWallpaperDataUrl', 'insideOverlayOpacity',
-          'entryPasswordHash', 'updatedAt'
+          'entryPasswordHash', 'sexPasswordHash', 'updatedAt'
         ]);
     }
   }

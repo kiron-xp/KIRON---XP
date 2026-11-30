@@ -37,7 +37,12 @@ import {
 } from '../lib/firestoreVault';
 import { Translations } from '../lib/i18n';
 import { ReceivedSharePayload } from '../lib/shareTarget';
-import { compressImageForVault, fileToBase64DataUrl, optimize4kImageForVault } from '../lib/storage';
+import {
+  compressImageForVault,
+  fileToBase64DataUrl,
+  optimize4kImageForVault,
+  verifySexEntryPassword,
+} from '../lib/storage';
 import { ProfileMediaEntry, ProfileMediaKind } from '../types';
 
 type IncomingSharedMedia = ReceivedSharePayload & {
@@ -50,6 +55,7 @@ interface SecurityBackupViewProps {
   mediaHydrated?: boolean;
   openAddNonce?: number;
   quotaExceeded?: boolean;
+  sexPasswordHash?: string;
   incomingSharedMedia?: IncomingSharedMedia | null;
   onClearIncomingSharedMedia?: () => void;
   onAddProfileMedia: (
@@ -222,6 +228,7 @@ export function SecurityBackupView({
   mediaHydrated = true,
   openAddNonce = 0,
   quotaExceeded = false,
+  sexPasswordHash,
   incomingSharedMedia = null,
   onClearIncomingSharedMedia,
   onAddProfileMedia,
@@ -4654,9 +4661,10 @@ export function SecurityBackupView({
           aria-label="SEX Password"
         >
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (sexPasswordInput.trim() === '2580') {
+              const valid = await verifySexEntryPassword(sexPasswordInput, sexPasswordHash);
+              if (valid) {
                 setSexUnlocked(true);
                 setSexPasswordModalOpen(false);
                 setSexPasswordInput('');
@@ -4704,7 +4712,6 @@ export function SecurityBackupView({
               </label>
               <input
                 type="password"
-                inputMode="numeric"
                 autoFocus
                 value={sexPasswordInput}
                 onChange={(e) => {

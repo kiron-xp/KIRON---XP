@@ -140,6 +140,7 @@ export interface SiteEntryConfig {
   insideWallpaperDataUrl?: string;
   insideOverlayOpacity?: number;
   entryPasswordHash?: string;
+  sexPasswordHash?: string;
   updatedAt: number;
 }
 

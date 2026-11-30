@@ -68,6 +68,7 @@ export const DEFAULT_SITE_ENTRY_CONFIG: SiteEntryConfig = {
   insideWallpaperDataUrl: undefined,
   insideOverlayOpacity: 35,
   entryPasswordHash: undefined,
+  sexPasswordHash: undefined,
   updatedAt: 0,
 };
 
@@ -1022,6 +1023,9 @@ function cleanSiteEntryConfigPayload(config: SiteEntryConfig): Record<string, un
   if (typeof config.entryPasswordHash === 'string' && config.entryPasswordHash.length > 0) {
     payload.entryPasswordHash = config.entryPasswordHash.slice(0, 128);
   }
+  if (typeof config.sexPasswordHash === 'string' && config.sexPasswordHash.length > 0) {
+    payload.sexPasswordHash = config.sexPasswordHash.slice(0, 128);
+  }
 
   return payload;
 }
@@ -1056,6 +1060,8 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
       typeof payload.insideOverlayOpacity === 'number' ? payload.insideOverlayOpacity : 35,
     entryPasswordHash:
       typeof payload.entryPasswordHash === 'string' ? payload.entryPasswordHash : undefined,
+    sexPasswordHash:
+      typeof payload.sexPasswordHash === 'string' ? payload.sexPasswordHash : undefined,
     updatedAt: Number(payload.updatedAt),
   };
   cacheSiteEntryConfig(normalized);

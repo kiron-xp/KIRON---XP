@@ -390,6 +390,10 @@
           "type": "string",
           "maxLength": 128
         },
+        "sexPasswordHash": {
+          "type": "string",
+          "maxLength": 128
+        },
         "updatedAt": {
           "type": "number"
         }

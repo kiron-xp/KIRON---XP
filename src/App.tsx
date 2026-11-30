@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   FilePlus,
   Globe,
   ImagePlus,
+  KeyRound,
+  Loader2,
   Lock,
   Mail,
   MailPlus,
@@ -73,10 +78,13 @@ import {
   resetEntireVault,
   saveFastVaultSnapshot,
   saveLanguagePreference,
+  saveLocalSexPassHash,
   savePasswordProfileVault,
   saveThemePreference,
   saveVaultData,
+  sha256Hex,
   unlockVaultWithPassphrase,
+  verifySexEntryPassword,
   verifySiteEntryPassword,
 } from './lib/storage';
 import {
@@ -162,6 +170,14 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const [sexPassModalOpen, setSexPassModalOpen] = useState(false);
+  const [sexCurrentPass, setSexCurrentPass] = useState('');
+  const [sexNewPass, setSexNewPass] = useState('');
+  const [sexConfirmPass, setSexConfirmPass] = useState('');
+  const [savingSexPass, setSavingSexPass] = useState(false);
+  const [sexPassErr, setSexPassErr] = useState<string | null>(null);
+  const [showSexCurrPass, setShowSexCurrPass] = useState(false);
+  const [showSexNewPass, setShowSexNewPass] = useState(false);
   const [pendingSharedMedia, setPendingSharedMedia] = useState<
     (ReceivedSharePayload & { nonce: number }) | null
   >(null);
@@ -940,6 +956,79 @@ export default function App() {
     setSiteConfig(saved);
   };
 
+  const handleChangeSexPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSexPassErr(null);
+
+    if (!sexCurrentPass.trim()) {
+      setSexPassErr(lang === 'bn' ? 'বর্তমান পাসওয়ার্ড লিখুন।' : 'Enter current password.');
+      return;
+    }
+
+    const cleanNew = sexNewPass.trim();
+    if (cleanNew.length < 3) {
+      setSexPassErr(
+        lang === 'bn'
+          ? 'নতুন পাসওয়ার্ড কমপক্ষে ৩ অক্ষরের হতে হবে।'
+          : 'New password must be at least 3 characters.'
+      );
+      return;
+    }
+
+    if (cleanNew !== sexConfirmPass.trim()) {
+      setSexPassErr(
+        lang === 'bn' ? 'নতুন পাসওয়ার্ড দুটি মিলছে না।' : 'New passwords do not match.'
+      );
+      return;
+    }
+
+    setSavingSexPass(true);
+    try {
+      const valid = await verifySexEntryPassword(sexCurrentPass, siteConfig.sexPasswordHash);
+      if (!valid) {
+        setSexPassErr(
+          lang === 'bn' ? 'বর্তমান পাসওয়ার্ড সঠিক নয়।' : 'Current password is incorrect.'
+        );
+        return;
+      }
+
+      const nextHash = await sha256Hex(cleanNew);
+      saveLocalSexPassHash(nextHash);
+      try {
+        await handleSaveSiteConfig({
+          ...siteConfig,
+          sexPasswordHash: nextHash,
+          updatedAt: Date.now(),
+        });
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setSiteConfig((prev) => ({
+            ...prev,
+            sexPasswordHash: nextHash,
+            updatedAt: Date.now(),
+          }));
+        } else {
+          throw err;
+        }
+      }
+      setSexPassModalOpen(false);
+      setSexCurrentPass('');
+      setSexNewPass('');
+      setSexConfirmPass('');
+      showToast(
+        lang === 'bn'
+          ? 'SEX সেকশনের পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।'
+          : 'SEX section password updated.'
+      );
+    } catch {
+      setSexPassErr(
+        lang === 'bn' ? 'পাসওয়ার্ড পরিবর্তন করা যায়নি। আবার চেষ্টা করুন।' : 'Failed to update password.'
+      );
+    } finally {
+      setSavingSexPass(false);
+    }
+  };
+
   if (!siteUnlocked) {
     return (
       <LockScreen
@@ -1187,9 +1276,22 @@ export default function App() {
 
           <div className="ml-auto md:ml-0 flex items-center gap-2 shrink-0">
             <PWAInstallButton lang={lang} variant="header" />
-            <span className="inline-flex items-center px-2.5 py-1 text-sm font-bold tracking-wide text-slate-900 dark:text-slate-100 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSexCurrentPass('');
+                setSexNewPass('');
+                setSexConfirmPass('');
+                setSexPassErr(null);
+                setShowSexCurrPass(false);
+                setShowSexNewPass(false);
+                setSexPassModalOpen(true);
+              }}
+              title={lang === 'bn' ? 'SEX পাসওয়ার্ড পরিবর্তন করুন' : 'Change SEX password'}
+              className="inline-flex items-center px-2.5 py-1 rounded-lg text-sm font-bold tracking-wide text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+            >
               SADIYA
-            </span>
+            </button>
           </div>
         </header>
 
@@ -1253,6 +1355,7 @@ export default function App() {
               mediaHydrated={mediaCacheReady}
               openAddNonce={mediaAddNonce}
               quotaExceeded={firestoreQuotaExceeded}
+              sexPasswordHash={siteConfig.sexPasswordHash}
               incomingSharedMedia={pendingSharedMedia}
               onClearIncomingSharedMedia={handleClearIncomingSharedMedia}
               onAddProfileMedia={handleAddProfileMedia}
@@ -1302,6 +1405,154 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* SADIYA -> Change SEX Password Modal */}
+      {sexPassModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs"
+          onClick={() => {
+            if (!savingSexPass) setSexPassModalOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="SADIYA SEX Password Settings"
+        >
+          <form
+            onSubmit={handleChangeSexPassword}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 flex items-center justify-center text-rose-600 dark:text-rose-400">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-wide">
+                    SADIYA — {lang === 'bn' ? 'SEX পাসওয়ার্ড' : 'SEX Password'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'SEX সেকশনে ঢোকার পাসওয়ার্ড পরিবর্তন করুন'
+                      : 'Change the password for opening SEX'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingSexPass}
+                onClick={() => setSexPassModalOpen(false)}
+                aria-label={t.close}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {lang === 'bn' ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showSexCurrPass ? 'text' : 'password'}
+                    autoFocus
+                    disabled={savingSexPass}
+                    value={sexCurrentPass}
+                    onChange={(e) => {
+                      setSexCurrentPass(e.target.value);
+                      if (sexPassErr) setSexPassErr(null);
+                    }}
+                    placeholder={lang === 'bn' ? 'বর্তমান পাসওয়ার্ড লিখুন' : 'Enter current password'}
+                    className="w-full pr-9 pl-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => setShowSexCurrPass((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    aria-label="Toggle visibility"
+                  >
+                    {showSexCurrPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {lang === 'bn' ? 'নতুন পাসওয়ার্ড' : 'New Password'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showSexNewPass ? 'text' : 'password'}
+                    disabled={savingSexPass}
+                    value={sexNewPass}
+                    onChange={(e) => {
+                      setSexNewPass(e.target.value);
+                      if (sexPassErr) setSexPassErr(null);
+                    }}
+                    placeholder={lang === 'bn' ? 'নতুন পাসওয়ার্ড লিখুন' : 'Enter new password'}
+                    className="w-full pr-9 pl-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => setShowSexNewPass((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    aria-label="Toggle visibility"
+                  >
+                    {showSexNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {lang === 'bn' ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm New Password'}
+                </label>
+                <input
+                  type={showSexNewPass ? 'text' : 'password'}
+                  disabled={savingSexPass}
+                  value={sexConfirmPass}
+                  onChange={(e) => {
+                    setSexConfirmPass(e.target.value);
+                    if (sexPassErr) setSexPassErr(null);
+                  }}
+                  placeholder={lang === 'bn' ? 'আবার নতুন পাসওয়ার্ড লিখুন' : 'Re-enter new password'}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+                />
+              </div>
+            </div>
+
+            {sexPassErr && (
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{sexPassErr}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={savingSexPass}
+                onClick={() => setSexPassModalOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={savingSexPass}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+              >
+                {savingSexPass && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{lang === 'bn' ? 'পাসওয়ার্ড সেভ করুন' : 'Save Password'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Non-intrusive Toast Notification */}
       {toast && (
