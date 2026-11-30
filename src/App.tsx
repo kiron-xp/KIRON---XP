@@ -32,10 +32,13 @@ import {
   ReceivedSharePayload,
 } from './lib/shareTarget';
 import {
+  dataUrlToBlob,
   deleteAccountDoc,
   deleteEmailDoc,
   deleteNoteDoc,
   deleteProfileMediaDoc,
+  flushPendingMediaOps,
+  isQuotaExceededError,
   loadCachedSiteEntryConfig,
   migrateLocalDataToFirestoreOnce,
   sanitizeDocId,
@@ -49,7 +52,15 @@ import {
   upsertNoteDoc,
 } from './lib/firestoreVault';
 import { getTranslations } from './lib/i18n';
-import { loadCachedProfileMedia, saveCachedProfileMedia } from './lib/mediaCache';
+import {
+  enqueuePendingMediaOp,
+  loadCachedProfileMedia,
+  loadPendingMediaOps,
+  PendingMediaOp,
+  removePendingMediaOp,
+  saveCachedMediaBlob,
+  saveCachedProfileMedia,
+} from './lib/mediaCache';
 import {
   compressImageForVault,
   createInitialVault,
@@ -123,47 +134,64 @@ export default function App() {
   const [pendingSharedMedia, setPendingSharedMedia] = useState<
     (ReceivedSharePayload & { nonce: number }) | null
   >(null);
-  const quotaNoticeShownRef = useRef(false);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
 
   const t = getTranslations(lang);
 
-  const notifyQuotaExceeded = () => {
-    setFirestoreQuotaExceeded(true);
-    if (quotaNoticeShownRef.current) return;
-    quotaNoticeShownRef.current = true;
-    const msg =
-      lang === 'en'
-        ? 'Firestore daily quota exceeded. Showing cached data until tomorrow.'
-        : 'Firestore-এর দৈনিক ফ্রি কোটা শেষ। আগামীকাল রিসেট না হওয়া পর্যন্ত ক্যাশ করা ডেটা দেখাচ্ছে।';
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 5000);
+  const reconcileWithPendingOps = (
+    items: ProfileMediaEntry[],
+    ops: PendingMediaOp[]
+  ): ProfileMediaEntry[] => {
+    const deletedIds = new Set<string>();
+    const pendingUpserts = new Map<string, ProfileMediaEntry>();
+    for (const op of ops) {
+      if (op.type === 'delete') {
+        deletedIds.add(sanitizeDocId(op.id));
+      } else {
+        pendingUpserts.set(sanitizeDocId(op.entry.id), op.entry);
+      }
+    }
+    const mergedMap = new Map<string, ProfileMediaEntry>();
+    for (const item of items) {
+      const id = sanitizeDocId(item.id);
+      if (!deletedIds.has(id)) {
+        mergedMap.set(id, item);
+      }
+    }
+    for (const [id, entry] of pendingUpserts.entries()) {
+      if (!deletedIds.has(id)) {
+        const existing = mergedMap.get(id);
+        if (!existing || entry.updatedAt >= existing.updatedAt) {
+          mergedMap.set(id, entry);
+        }
+      }
+    }
+    return Array.from(mergedMap.values()).sort((a, b) => b.createdAt - a.createdAt);
   };
 
   useEffect(() => {
     let active = true;
-    void loadCachedProfileMedia().then((cached) => {
-      if (!active || cached.length === 0) return;
-      setVault((prev) => {
-        if ((prev.profileMedia?.length ?? 0) > 0) return prev;
-        return { ...prev, profileMedia: dedupeById(cached) };
-      });
-    });
+    void Promise.all([loadCachedProfileMedia(), loadPendingMediaOps()]).then(
+      ([cached, ops]) => {
+        if (!active) return;
+        const reconciled = reconcileWithPendingOps(cached, ops);
+        if (reconciled.length === 0) return;
+        setVault((prev) => {
+          if ((prev.profileMedia?.length ?? 0) > 0) return prev;
+          return { ...prev, profileMedia: dedupeById(reconciled) };
+        });
+      }
+    );
     return () => {
       active = false;
     };
   }, []);
 
   useEffect(() => {
-    const unsubscribe = subscribeToSiteEntryConfig(
-      (next) => {
-        setSiteConfig(next);
-      },
-      notifyQuotaExceeded
-    );
+    const unsubscribe = subscribeToSiteEntryConfig((next) => {
+      setSiteConfig(next);
+    });
     return () => unsubscribe();
   }, []);
 
@@ -178,6 +206,7 @@ export default function App() {
         setActiveProfile({ name: seeded.name, password: seeded.password });
         setVault((prev) => ({
           ...seeded.data,
+          profileMedia: prev.profileMedia,
           accounts: prev.accounts.length > 0 ? prev.accounts : seeded.data.accounts,
           emails: (prev.emails?.length ?? 0) > 0 ? prev.emails : seeded.data.emails,
           notes: (prev.notes?.length ?? 0) > 0 ? prev.notes : seeded.data.notes,
@@ -197,41 +226,80 @@ export default function App() {
   useEffect(() => {
     if (!siteUnlocked || isLocked) return;
 
-    const unsubscribe = subscribeToSharedVault({
-      onAccounts: (accounts) => {
-        setVault((prev) => ({ ...prev, accounts: dedupeById(accounts), updatedAt: Date.now() }));
-      },
-      onEmails: (emails) => {
-        setVault((prev) => ({ ...prev, emails: dedupeById(emails), updatedAt: Date.now() }));
-      },
-      onNotes: (notes) => {
-        setVault((prev) => ({ ...prev, notes: dedupeById(notes), updatedAt: Date.now() }));
-      },
-      onSheets: (sheets) => {
-        setVault((prev) => ({ ...prev, sheets: dedupeById(sheets), updatedAt: Date.now() }));
-      },
-      onRecoveryCodes: (recoveryCodes) => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
+    const startSync = async () => {
+      const [cached, ops] = await Promise.all([loadCachedProfileMedia(), loadPendingMediaOps()]);
+      if (cancelled) return;
+
+      const reconciled = reconcileWithPendingOps(cached, ops);
+      if (reconciled.length > 0) {
         setVault((prev) => ({
           ...prev,
-          recoveryCodes: dedupeById(recoveryCodes),
-          updatedAt: Date.now(),
+          profileMedia: dedupeById(reconciled),
         }));
-      },
-      onProfileMedia: (profileMedia) => {
-        const deduped = dedupeById(profileMedia);
-        setFirestoreQuotaExceeded(false);
-        void saveCachedProfileMedia(deduped);
-        setVault((prev) => ({
-          ...prev,
-          profileMedia: deduped,
-          updatedAt: Date.now(),
-        }));
-      },
-      onQuotaExceeded: notifyQuotaExceeded,
-    });
+      }
+
+      // Flush any locally queued uploads/edits/deletes when cloud quota is available
+      void flushPendingMediaOps();
+
+      // Incremental sync: only fetch profileMedia created newer than local cache so reloading uses ~0 read units
+      const maxCachedCreatedAt = reconciled.reduce(
+        (max, item) => Math.max(max, item.createdAt || 0),
+        0
+      );
+
+      unsubscribe = subscribeToSharedVault({
+        profileMediaSinceCreatedAt: maxCachedCreatedAt,
+        onAccounts: (accounts) => {
+          setVault((prev) => ({ ...prev, accounts: dedupeById(accounts), updatedAt: Date.now() }));
+        },
+        onEmails: (emails) => {
+          setVault((prev) => ({ ...prev, emails: dedupeById(emails), updatedAt: Date.now() }));
+        },
+        onNotes: (notes) => {
+          setVault((prev) => ({ ...prev, notes: dedupeById(notes), updatedAt: Date.now() }));
+        },
+        onSheets: (sheets) => {
+          setVault((prev) => ({ ...prev, sheets: dedupeById(sheets), updatedAt: Date.now() }));
+        },
+        onRecoveryCodes: (recoveryCodes) => {
+          setVault((prev) => ({
+            ...prev,
+            recoveryCodes: dedupeById(recoveryCodes),
+            updatedAt: Date.now(),
+          }));
+        },
+        onProfileMedia: (incomingMedia, options) => {
+          setFirestoreQuotaExceeded(false);
+          void loadPendingMediaOps().then((currentOps) => {
+            if (cancelled) return;
+            setVault((prev) => {
+              const baseList = options?.isDelta
+                ? dedupeById([...incomingMedia, ...(prev.profileMedia ?? [])])
+                : dedupeById(incomingMedia);
+              const nextMedia = reconcileWithPendingOps(baseList, currentOps);
+              void saveCachedProfileMedia(nextMedia);
+              return {
+                ...prev,
+                profileMedia: nextMedia,
+                updatedAt: Date.now(),
+              };
+            });
+          });
+        },
+        onQuotaExceeded: () => {
+          setFirestoreQuotaExceeded(false);
+        },
+      });
+    };
+
+    void startSync();
 
     return () => {
-      unsubscribe();
+      cancelled = true;
+      unsubscribe?.();
     };
   }, [siteUnlocked, isLocked]);
 
@@ -598,9 +666,23 @@ export default function App() {
     entry: ProfileMediaEntry,
     onProgress?: (pct: number) => void
   ) => {
-    const saved = await saveProfileMediaDoc(entry, onProgress);
+    const docId = sanitizeDocId(entry.id);
+    const rawData = entry.dataUrl ?? '';
+    if (rawData) {
+      const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
+      await saveCachedMediaBlob(docId, blobForCache);
+    }
+
+    const isLargeBlob = rawData.length > 680000;
+    const localEntry: ProfileMediaEntry = {
+      ...entry,
+      id: docId,
+      chunkCount: isLargeBlob ? Math.max(1, entry.chunkCount || 1) : 0,
+      dataUrl: isLargeBlob ? undefined : rawData || undefined,
+    };
+
     setVault((prev) => {
-      const nextMedia = dedupeById([saved, ...(prev.profileMedia ?? [])]);
+      const nextMedia = dedupeById([localEntry, ...(prev.profileMedia ?? [])]);
       void saveCachedProfileMedia(nextMedia);
       return {
         ...prev,
@@ -608,6 +690,36 @@ export default function App() {
         updatedAt: Date.now(),
       };
     });
+
+    await enqueuePendingMediaOp({
+      type: 'upsert',
+      id: docId,
+      entry: localEntry,
+      updatedAt: Date.now(),
+    });
+
+    try {
+      const saved = await saveProfileMediaDoc({ ...entry, id: docId }, onProgress);
+      await removePendingMediaOp(docId);
+      setVault((prev) => {
+        const nextMedia = (prev.profileMedia ?? []).map((item) =>
+          item.id === docId ? saved : item
+        );
+        void saveCachedProfileMedia(nextMedia);
+        return {
+          ...prev,
+          profileMedia: nextMedia,
+          updatedAt: Date.now(),
+        };
+      });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        // Already persisted safely in IndexedDB & outbox queue — complete upload cleanly without blocking user
+        onProgress?.(100);
+      } else {
+        throw err;
+      }
+    }
     showToast(t.mediaSavedToast);
   };
 
@@ -615,10 +727,22 @@ export default function App() {
     entry: ProfileMediaEntry,
     options?: { newFilePicked?: boolean; onProgress?: (pct: number) => void }
   ) => {
-    const saved = await updateProfileMediaDoc(entry, options);
+    const docId = sanitizeDocId(entry.id);
+    const rawData = entry.dataUrl ?? '';
+    if (options?.newFilePicked && rawData) {
+      const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
+      await saveCachedMediaBlob(docId, blobForCache);
+    }
+
+    const localEntry: ProfileMediaEntry = {
+      ...entry,
+      id: docId,
+      updatedAt: Date.now(),
+    };
+
     setVault((prev) => {
       const nextMedia = (prev.profileMedia ?? []).map((item) =>
-        item.id === saved.id ? saved : item
+        item.id === docId ? localEntry : item
       );
       void saveCachedProfileMedia(nextMedia);
       return {
@@ -627,12 +751,42 @@ export default function App() {
         updatedAt: Date.now(),
       };
     });
+
+    await enqueuePendingMediaOp({
+      type: 'upsert',
+      id: docId,
+      entry: localEntry,
+      updatedAt: Date.now(),
+    });
+
+    try {
+      const saved = await updateProfileMediaDoc(entry, options);
+      await removePendingMediaOp(docId);
+      setVault((prev) => {
+        const nextMedia = (prev.profileMedia ?? []).map((item) =>
+          item.id === saved.id ? saved : item
+        );
+        void saveCachedProfileMedia(nextMedia);
+        return {
+          ...prev,
+          profileMedia: nextMedia,
+          updatedAt: Date.now(),
+        };
+      });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        options?.onProgress?.(100);
+      } else {
+        throw err;
+      }
+    }
     showToast(t.mediaSavedToast);
   };
 
   const handleDeleteProfileMedia = async (id: string) => {
+    const docId = sanitizeDocId(id);
     setVault((prev) => {
-      const nextMedia = (prev.profileMedia ?? []).filter((item) => item.id !== id);
+      const nextMedia = (prev.profileMedia ?? []).filter((item) => item.id !== id && item.id !== docId);
       void saveCachedProfileMedia(nextMedia);
       return {
         ...prev,
@@ -640,10 +794,18 @@ export default function App() {
         updatedAt: Date.now(),
       };
     });
+    await enqueuePendingMediaOp({
+      type: 'delete',
+      id: docId,
+      updatedAt: Date.now(),
+    });
     try {
-      await deleteProfileMediaDoc(id);
+      await deleteProfileMediaDoc(docId);
+      await removePendingMediaOp(docId);
     } catch (err) {
-      console.error(err);
+      if (!isQuotaExceededError(err)) {
+        console.error(err);
+      }
     }
   };
 

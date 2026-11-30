@@ -25,7 +25,13 @@ import {
   VaultData,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { deleteCachedMediaBlob, loadCachedMediaBlob, saveCachedMediaBlob } from './mediaCache';
+import {
+  deleteCachedMediaBlob,
+  loadCachedMediaBlob,
+  loadPendingMediaOps,
+  removePendingMediaOp,
+  saveCachedMediaBlob,
+} from './mediaCache';
 
 const ACCOUNTS_PATH = 'accounts';
 const EMAILS_PATH = 'emails';
@@ -477,6 +483,11 @@ export async function saveProfileMediaDoc(
   const rawData = entry.dataUrl ?? '';
 
   try {
+    if (rawData) {
+      const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
+      void saveCachedMediaBlob(docId, blobForCache);
+    }
+
     if (rawData.length <= INLINE_MEDIA_MAX_CHARS) {
       const payload = cleanProfileMediaPayload({ ...entry, id: docId }, rawData, 0);
       await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload);
@@ -492,9 +503,6 @@ export async function saveProfileMediaDoc(
     const parentPayload = cleanProfileMediaPayload({ ...entry, id: docId }, '', totalChunks);
     await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload);
     onProgress?.(12);
-
-    const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
-    void saveCachedMediaBlob(docId, blobForCache);
 
     const CHUNK_BATCH = 24;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
@@ -521,11 +529,14 @@ export async function saveProfileMediaDoc(
     if (error instanceof Error && error.message === 'VIDEO_TOO_LARGE') {
       throw error;
     }
+    if (isQuotaExceededError(error)) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
+export function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx === -1) {
     return new Blob([], { type: fallbackMime });
@@ -623,6 +634,9 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
     }
     await deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId));
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -694,6 +708,9 @@ export async function updateProfileMediaDoc(
       updatedAt: now,
     };
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -762,18 +779,61 @@ export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Pr
   }
 }
 
-function isQuotaExceededError(error: unknown): boolean {
+export function isQuotaExceededError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? '');
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
       : '';
   return (
+    msg === 'QUOTA_EXCEEDED' ||
     code === 'resource-exhausted' ||
+    code === 'unavailable' ||
     msg.includes('Quota limit exceeded') ||
     msg.includes('Quota exceeded') ||
     msg.includes('RESOURCE_EXHAUSTED')
   );
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('BLOB_READ_FAILED'));
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function flushPendingMediaOps(): Promise<void> {
+  const ops = await loadPendingMediaOps();
+  if (ops.length === 0) return;
+
+  for (const op of ops) {
+    try {
+      if (op.type === 'delete') {
+        await deleteProfileMediaDoc(op.id);
+        await removePendingMediaOp(op.id);
+      } else {
+        let entryToSync = op.entry;
+        if (!entryToSync.dataUrl && entryToSync.kind !== 'number') {
+          const cachedBlob = await loadCachedMediaBlob(sanitizeDocId(op.id));
+          if (cachedBlob) {
+            const restoredDataUrl = await blobToDataUrl(cachedBlob);
+            entryToSync = { ...entryToSync, dataUrl: restoredDataUrl };
+          }
+        }
+        await saveProfileMediaDoc(entryToSync);
+        await removePendingMediaOp(op.id);
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        // Still over quota today; leave remaining ops safely in IndexedDB outbox for next open
+        break;
+      }
+      // Remove permanently invalid op so queue never gets wedged
+      await removePendingMediaOp(op.id);
+    }
+  }
 }
 
 export interface SharedVaultCallbacks {
@@ -782,7 +842,8 @@ export interface SharedVaultCallbacks {
   onNotes: (notes: NoteEntry[]) => void;
   onSheets: (sheets: SheetEntry[]) => void;
   onRecoveryCodes: (codes: RecoveryCode[]) => void;
-  onProfileMedia?: (items: ProfileMediaEntry[]) => void;
+  onProfileMedia?: (items: ProfileMediaEntry[], options?: { isDelta?: boolean }) => void;
+  profileMediaSinceCreatedAt?: number;
   onQuotaExceeded?: () => void;
 }
 
@@ -860,16 +921,23 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
     }
   );
 
+  const mediaSince =
+    typeof callbacks.profileMediaSinceCreatedAt === 'number' &&
+    callbacks.profileMediaSinceCreatedAt > 0
+      ? callbacks.profileMediaSinceCreatedAt
+      : 0;
+  const isDeltaMediaQuery = mediaSince > 0;
+
   const unsubProfileMedia = onSnapshot(
     query(
       collection(db, PROFILE_MEDIA_PATH),
-      where('createdAt', '>', 0),
+      where('createdAt', '>', mediaSince),
       orderBy('createdAt', 'desc')
     ),
     (snapshot) => {
       if (callbacks.onProfileMedia) {
         const list = snapshot.docs.map((d) => d.data() as ProfileMediaEntry);
-        callbacks.onProfileMedia(list);
+        callbacks.onProfileMedia(list, { isDelta: isDeltaMediaQuery });
       }
     },
     (error) => {

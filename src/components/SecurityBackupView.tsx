@@ -18,6 +18,7 @@ import {
   Maximize2,
   Mic,
   Package,
+  Pause,
   Play,
   Plus,
   Search,
@@ -244,6 +245,9 @@ export function SecurityBackupView({
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   const [revealedApkIds, setRevealedApkIds] = useState<Record<string, boolean>>({});
   const [revealedNumberIds, setRevealedNumberIds] = useState<Record<string, boolean>>({});
+  const [revealedVoiceIds, setRevealedVoiceIds] = useState<Record<string, boolean>>({});
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const voiceAudioRefs = useRef<Record<string, HTMLAudioElement | null>>({});
   const [hiddenAdultIds, setHiddenAdultIds] = useState<Record<string, boolean>>({});
   const toggleAdultHidden = (key: string) =>
     setHiddenAdultIds((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -266,6 +270,7 @@ export function SecurityBackupView({
     title: string;
     caption: string;
     category?: string;
+    thumbnailDataUrl?: string;
   } | null>(null);
   const [sharingIds, setSharingIds] = useState<Record<string, boolean>>({});
   const [savingPhotoEdit, setSavingPhotoEdit] = useState(false);
@@ -580,7 +585,9 @@ export function SecurityBackupView({
           setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
         }
         try {
-          const url = await loadProfileMediaObjectUrl(item, { cacheOnly: isLazyMedia });
+          const url = await loadProfileMediaObjectUrl(item, {
+            cacheOnly: isLazyMedia || quotaExceeded,
+          });
           if (!cancelled) {
             mediaUrlsRef.current[item.id] = url;
             setMediaUrls((prev) => ({ ...prev, [item.id]: url }));
@@ -602,7 +609,7 @@ export function SecurityBackupView({
     return () => {
       cancelled = true;
     };
-  }, [categoryItems]);
+  }, [categoryItems, quotaExceeded]);
 
   const handleSelectFilesForComposer = (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -791,12 +798,18 @@ export function SecurityBackupView({
     try {
       const compressed = await compressImageForVault(imgFile, 800, 180000);
       setPendingUpload((prev) => {
-        if (!prev || prev.kind !== 'apk') return prev;
-        revokeBlobUrls(prev.previewUrls);
+        if (!prev || (prev.kind !== 'apk' && prev.kind !== 'voice')) return prev;
+        if (prev.kind === 'apk') {
+          revokeBlobUrls(prev.previewUrls);
+          return {
+            ...prev,
+            thumbnailDataUrl: compressed,
+            previewUrls: [compressed],
+          };
+        }
         return {
           ...prev,
           thumbnailDataUrl: compressed,
-          previewUrls: [compressed],
         };
       });
     } catch {
@@ -806,12 +819,18 @@ export function SecurityBackupView({
 
   const handleRemoveApkThumbnail = () => {
     setPendingUpload((prev) => {
-      if (!prev || prev.kind !== 'apk') return prev;
-      revokeBlobUrls(prev.previewUrls);
+      if (!prev || (prev.kind !== 'apk' && prev.kind !== 'voice')) return prev;
+      if (prev.kind === 'apk') {
+        revokeBlobUrls(prev.previewUrls);
+        return {
+          ...prev,
+          thumbnailDataUrl: undefined,
+          previewUrls: [],
+        };
+      }
       return {
         ...prev,
         thumbnailDataUrl: undefined,
-        previewUrls: [],
       };
     });
   };
@@ -940,7 +959,8 @@ export function SecurityBackupView({
           fileName: resolvedFileName,
           fileSize: file.size,
           dataUrl: rawDataUrl,
-          thumbnailDataUrl: kind === 'apk' ? thumbnailDataUrl : undefined,
+          thumbnailDataUrl:
+            kind === 'apk' || kind === 'voice' ? thumbnailDataUrl : undefined,
           chunkCount: 0,
           createdAt: now,
           updatedAt: now,
@@ -1127,6 +1147,56 @@ export function SecurityBackupView({
     }
   };
 
+  const handleTogglePlayVoice = async (item: ProfileMediaEntry) => {
+    const currentAudio = voiceAudioRefs.current[item.id];
+    if (playingVoiceId === item.id && currentAudio && !currentAudio.paused) {
+      currentAudio.pause();
+      setPlayingVoiceId(null);
+      return;
+    }
+
+    for (const [otherId, audioEl] of Object.entries(voiceAudioRefs.current)) {
+      if (otherId !== item.id && audioEl && !audioEl.paused) {
+        audioEl.pause();
+      }
+    }
+
+    let resolvedSrc =
+      item.dataUrl || mediaUrlsRef.current[item.id] || getCachedProfileMediaObjectUrl(item.id);
+
+    if (!resolvedSrc && item.chunkCount > 0) {
+      loadingMediaIdsRef.current[item.id] = true;
+      setLoadingMediaIds((prev) => ({ ...prev, [item.id]: true }));
+      try {
+        resolvedSrc = await loadProfileMediaObjectUrl(item);
+        mediaUrlsRef.current[item.id] = resolvedSrc;
+        setMediaUrls((prev) => ({ ...prev, [item.id]: resolvedSrc! }));
+      } catch {
+        setUploadError(t.importErrorToast);
+        return;
+      } finally {
+        loadingMediaIdsRef.current[item.id] = false;
+        setLoadingMediaIds((prev) => ({ ...prev, [item.id]: false }));
+      }
+    }
+
+    if (!resolvedSrc) return;
+
+    const tryPlay = () => {
+      const el = voiceAudioRefs.current[item.id];
+      if (!el) return;
+      if (el.src !== resolvedSrc) {
+        el.src = resolvedSrc!;
+      }
+      setPlayingVoiceId(item.id);
+      void el.play().catch(() => {
+        setPlayingVoiceId((prev) => (prev === item.id ? null : prev));
+      });
+    };
+
+    window.setTimeout(tryPlay, 30);
+  };
+
   const handleDownloadMedia = async (item: ProfileMediaEntry) => {
     if (downloadingIds[item.id]) return;
     setDownloadingIds((prev) => ({ ...prev, [item.id]: true }));
@@ -1243,6 +1313,7 @@ export function SecurityBackupView({
     title: string;
     note: string;
     category?: string;
+    thumbnailDataUrl?: string;
   }) => {
     setEditPhotoError('');
     setEditingPhotoPost({
@@ -1251,7 +1322,22 @@ export function SecurityBackupView({
       title: post.title,
       caption: post.note,
       category: post.category,
+      thumbnailDataUrl: post.thumbnailDataUrl ?? post.items[0]?.thumbnailDataUrl,
     });
+  };
+
+  const handleEditVoiceThumbnail = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const imgFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!imgFile) return;
+
+    setEditPhotoError('');
+    try {
+      const compressed = await compressImageForVault(imgFile, 800, 180000);
+      setEditingPhotoPost((prev) => (prev ? { ...prev, thumbnailDataUrl: compressed } : prev));
+    } catch {
+      setEditPhotoError(t.importErrorToast);
+    }
   };
 
   const handleSavePhotoPostEdit = async (e: React.FormEvent) => {
@@ -1272,6 +1358,9 @@ export function SecurityBackupView({
               title: cleanTitle || item.title,
               category: isVoicePost ? editingPhotoPost.category || undefined : item.category,
               note: cleanCaption,
+              thumbnailDataUrl: isVoicePost
+                ? editingPhotoPost.thumbnailDataUrl
+                : item.thumbnailDataUrl,
             },
             { newFilePicked: false }
           )
@@ -1407,7 +1496,9 @@ export function SecurityBackupView({
   };
 
   const lightboxMediaSrc = lightboxItem
-    ? lightboxItem.kind === 'apk' || lightboxItem.kind === 'number'
+    ? lightboxItem.kind === 'apk' ||
+      lightboxItem.kind === 'number' ||
+      lightboxItem.kind === 'voice'
       ? lightboxItem.thumbnailDataUrl
       : lightboxItem.dataUrl ||
         mediaUrls[lightboxItem.id] ||
@@ -1739,7 +1830,19 @@ export function SecurityBackupView({
                 </div>
               ) : (
                 <div className="flex items-center gap-3">
-                  {pendingUpload.previewUrls[0] ? (
+                  {pendingUpload.kind === 'voice' ? (
+                    pendingUpload.thumbnailDataUrl ? (
+                      <img
+                        src={pendingUpload.thumbnailDataUrl}
+                        alt={pendingUpload.files[0]?.name}
+                        className="w-14 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-lg bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                        <Mic className="w-6 h-6" />
+                      </div>
+                    )
+                  ) : pendingUpload.previewUrls[0] ? (
                     <img
                       src={pendingUpload.previewUrls[0]}
                       alt={pendingUpload.files[0]?.name}
@@ -1748,10 +1851,6 @@ export function SecurityBackupView({
                   ) : pendingUpload.kind === 'apk' ? (
                     <div className="w-14 h-14 rounded-lg bg-teal-100 dark:bg-teal-950/60 text-teal-600 dark:text-teal-300 flex items-center justify-center shrink-0">
                       <Package className="w-6 h-6" />
-                    </div>
-                  ) : pendingUpload.kind === 'voice' ? (
-                    <div className="w-14 h-14 rounded-lg bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
-                      <Mic className="w-6 h-6" />
                     </div>
                   ) : (
                     <div className="w-14 h-14 rounded-lg bg-violet-100 dark:bg-violet-950/60 text-violet-600 dark:text-violet-300 flex items-center justify-center shrink-0">
@@ -1805,40 +1904,75 @@ export function SecurityBackupView({
               )}
 
               {pendingUpload.kind === 'voice' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {t.mediaVoiceSourceLabel}
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {VOICE_SOURCES.map((src) => {
-                      const active = pendingUpload.category === src;
-                      return (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {t.mediaVoiceSourceLabel}
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {VOICE_SOURCES.map((src) => {
+                        const active = pendingUpload.category === src;
+                        return (
+                          <button
+                            key={src}
+                            type="button"
+                            disabled={uploading}
+                            onClick={() =>
+                              setPendingUpload((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      category: prev.category === src ? undefined : src,
+                                    }
+                                  : prev
+                              )
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold tracking-wide transition-colors ${
+                              active
+                                ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {src}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t.mediaApkThumbnailLabel}
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer transition-colors">
+                        <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>
+                          {pendingUpload.thumbnailDataUrl
+                            ? t.mediaApkChangeThumbnailBtn
+                            : t.mediaApkPickThumbnailBtn}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploading}
+                          onChange={handleSelectApkThumbnail}
+                          className="sr-only"
+                        />
+                      </label>
+                      {pendingUpload.thumbnailDataUrl && (
                         <button
-                          key={src}
                           type="button"
                           disabled={uploading}
-                          onClick={() =>
-                            setPendingUpload((prev) =>
-                              prev
-                                ? {
-                                    ...prev,
-                                    category: prev.category === src ? undefined : src,
-                                  }
-                                : prev
-                            )
-                          }
-                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold tracking-wide transition-colors ${
-                            active
-                              ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
-                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
+                          onClick={handleRemoveApkThumbnail}
+                          className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
                         >
-                          {src}
+                          {t.mediaApkRemoveThumbnailBtn}
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-                </div>
+                </>
               )}
 
               {pendingUpload.kind === 'apk' && (
@@ -2193,32 +2327,18 @@ export function SecurityBackupView({
 
         {/* Category Content */}
         {categoryItems.length === 0 ? (
-          quotaExceeded && profileMedia.length === 0 ? (
-            <div className="rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/30 p-6 sm:p-8 text-center space-y-2 shadow-xs">
-              <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-400 mx-auto">
-                <AlertCircle className="w-5 h-5" />
-              </div>
-              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-                Firestore দৈনিক ফ্রি রিড কোটা শেষ (Quota Limit Exceeded)
-              </p>
-              <p className="text-xs text-amber-800 dark:text-amber-300/90 max-w-md mx-auto leading-relaxed">
-                আপনার সেভ করা ফটো, ভিডিও এবং APK ডাটাবেসে নিরাপদ আছে। আজকের ফ্রি রিড লিমিট শেষ হয়ে যাওয়ায় এখন ক্লাউড থেকে লোড হচ্ছে না — আগামীকাল কোটা রিসেট হলেই আবার সব দেখা যাবে।
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                {t.mediaEmptyTitle}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                {filterKind === 'adult'
-                  ? t.mediaAdultEmptyDesc
-                  : filterKind === 'voice'
-                  ? t.mediaVoiceEmptyDesc
-                  : t.mediaEmptyDesc}
-              </p>
-            </div>
-          )
+          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2 shadow-xs">
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              {t.mediaEmptyTitle}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              {filterKind === 'adult'
+                ? t.mediaAdultEmptyDesc
+                : filterKind === 'voice'
+                ? t.mediaVoiceEmptyDesc
+                : t.mediaEmptyDesc}
+            </p>
+          </div>
         ) : (filterKind === 'photo' || filterKind === 'screenshot'
             ? photoPosts.length === 0
             : filterKind === 'adult'
@@ -3121,30 +3241,56 @@ export function SecurityBackupView({
               );
             })}
           </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+        ) : filterKind === 'voice' ? (
+          <div className="space-y-3">
             {filteredCategoryItems.map((item) => {
               const isConfirming = confirmDeleteId === item.id;
-              const isCopied = copiedMediaId === item.id;
               const isDownloading = Boolean(downloadingIds[item.id]);
               const isSharing = Boolean(sharingIds[item.id]);
+              const isVoiceRevealed = Boolean(revealedVoiceIds[item.id]);
+              const isVoicePlaying = playingVoiceId === item.id;
+              const isLoadingMedia = Boolean(loadingMediaIds[item.id]);
               const resolvedSrc =
                 item.dataUrl || mediaUrls[item.id] || getCachedProfileMediaObjectUrl(item.id);
-              const isLoadingMedia = Boolean(loadingMediaIds[item.id]);
+              const voiceCategoryLine = item.category
+                ? `${item.category} - VOICE`
+                : 'TELEGRAM - VOICE';
+              const hiddenVoiceLabel =
+                stripBaseApkName(item.fileName) || formatFileSize(item.fileSize) || 'VOICE';
 
-              if (item.kind === 'voice') {
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between shadow-xs"
-                  >
-                    <div className="p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2 min-w-0">
+              return (
+                <div
+                  key={item.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
+                >
+                  <div className="flex items-center justify-between gap-3 sm:gap-5">
+                    {/* Left Side: Gallery Photo + MD KIRON MONDAL + Pencil Menu (Edit/Share/Download/Delete), Title, Category, Caption */}
+                    <div className="min-w-0 flex-1 flex items-center gap-3 sm:gap-4">
+                      {item.thumbnailDataUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxItem(item)}
+                          title={item.title || 'MD KIRON MONDAL'}
+                          className="w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer"
+                        >
+                          <img
+                            src={item.thumbnailDataUrl}
+                            alt={item.title || 'MD KIRON MONDAL'}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <div className="w-14 h-14 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                          <Mic className="w-5 h-5" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold tracking-wide shrink-0">
-                            <Mic className="w-3.5 h-3.5 shrink-0" />
-                            <span>{item.category || t.mediaFilterVoice}</span>
-                          </span>
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                            MD KIRON MONDAL
+                          </h3>
 
                           <div className="relative shrink-0" data-photo-menu>
                             <button
@@ -3158,9 +3304,9 @@ export function SecurityBackupView({
                               aria-haspopup="menu"
                               title={t.editAccount}
                               aria-label={t.editAccount}
-                              className={`inline-flex items-center justify-center p-1 rounded transition-colors ${
+                              className={`inline-flex items-center justify-center p-0.5 rounded transition-colors ${
                                 openPhotoMenuId === item.id
-                                  ? 'text-indigo-600 dark:text-indigo-400'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
                                   : 'text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white'
                               }`}
                             >
@@ -3170,7 +3316,7 @@ export function SecurityBackupView({
                             {openPhotoMenuId === item.id && (
                               <div
                                 role="menu"
-                                className="absolute left-0 mt-1.5 w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
+                                className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-44 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40"
                               >
                                 {onUpdateProfileMedia && (
                                   <button
@@ -3184,6 +3330,7 @@ export function SecurityBackupView({
                                         title: item.title ?? '',
                                         note: item.note ?? '',
                                         category: item.category,
+                                        thumbnailDataUrl: item.thumbnailDataUrl,
                                       });
                                     }}
                                     className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors whitespace-nowrap"
@@ -3192,6 +3339,24 @@ export function SecurityBackupView({
                                     <span>{t.editAccount}</span>
                                   </button>
                                 )}
+
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={isSharing}
+                                  onClick={() => {
+                                    setOpenPhotoMenuId(null);
+                                    void handleShareVoiceMedia(item);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 disabled:opacity-60 text-left transition-colors whitespace-nowrap"
+                                >
+                                  {isSharing ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                  ) : (
+                                    <Share2 className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span>{t.mediaVoiceShareBtn}</span>
+                                </button>
 
                                 <button
                                   type="button"
@@ -3232,132 +3397,141 @@ export function SecurityBackupView({
                           </div>
                         </div>
 
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
-                          {formatFileSize(item.fileSize)}
-                        </span>
-                      </div>
-
-                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-2.5">
-                        {resolvedSrc ? (
-                          <audio
-                            src={resolvedSrc}
-                            controls
-                            preload="metadata"
-                            className="w-full h-10"
-                          />
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleLoadChunkedVideo(item)}
-                            disabled={isLoadingMedia}
-                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
-                          >
-                            {isLoadingMedia ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <Play className="w-4 h-4" />
-                            )}
-                            <span>{isLoadingMedia ? t.mediaVoiceLoading : t.mediaVoicePlayBtn}</span>
-                          </button>
+                        {item.title && (
+                          <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 break-words">
+                            {item.title}
+                          </p>
                         )}
-                      </div>
 
-                      <div className="space-y-1">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white break-words">
-                          {item.title}
+                        <p className="text-[11px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-300 tracking-wide">
+                          {voiceCategoryLine}
                         </p>
+
                         {item.note && (
-                          <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 break-words leading-relaxed whitespace-pre-wrap">
+                          <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white break-words leading-snug whitespace-pre-wrap">
                             {item.note}
                           </p>
                         )}
                       </div>
+                    </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
-                          {formatMediaDate(item.createdAt)}
+                    {/* Right Side: Gmail-style box — SADIYA (hides voice) + PLAY button below */}
+                    <div className="self-center flex flex-col items-center gap-2 p-2 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-slate-50/80 dark:bg-slate-950/60 shrink-0 min-w-[116px] max-w-[175px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedVoiceIds((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }))
+                        }
+                        title={hiddenVoiceLabel}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200/90 dark:border-emerald-800/70 bg-white dark:bg-slate-900 text-xs sm:text-sm font-bold tracking-wider text-emerald-700 dark:text-emerald-400 transition-colors hover:border-emerald-400 dark:hover:border-emerald-600 cursor-pointer"
+                      >
+                        <span className="truncate font-mono">
+                          {isVoiceRevealed ? hiddenVoiceLabel : 'SADIYA'}
                         </span>
+                      </button>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isSharing}
-                            onClick={() => void handleShareVoiceMedia(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-950 disabled:opacity-60 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 transition-colors"
-                          >
-                            {isSharing ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Share2 className="w-3 h-3" />
-                            )}
-                            <span>{t.mediaVoiceShareBtn}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isDownloading}
-                            onClick={() => handleDownloadMedia(item)}
-                            title={t.mediaDownloadBtn}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-60 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
-                          >
-                            {isDownloading ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Download className="w-3 h-3" />
-                            )}
-                            <span>{isDownloading ? t.mediaDownloadingApk : t.mediaDownloadBtn}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmDeleteId(isConfirming ? null : item.id)
-                            }
-                            title={t.deleteAccount}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isConfirming && (
-                        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs">
-                          <span className="text-red-700 dark:text-red-200 font-medium">
-                            {t.mediaDeleteConfirm}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void onDeleteProfileMedia(item.id);
-                                setConfirmDeleteId(null);
-                              }}
-                              className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
-                            >
-                              {t.confirmDelete}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200"
-                            >
-                              {t.cancel}
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <button
+                        type="button"
+                        disabled={isLoadingMedia}
+                        onClick={() => void handleTogglePlayVoice(item)}
+                        className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold tracking-wider transition-all duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                          isVoicePlaying
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white hover:border-emerald-600 dark:hover:bg-emerald-500 dark:hover:text-slate-950'
+                        }`}
+                      >
+                        {isLoadingMedia ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : isVoicePlaying ? (
+                          <Pause className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {isLoadingMedia
+                            ? t.mediaVoiceLoading
+                            : isVoicePlaying
+                            ? 'PAUSE'
+                            : 'PLAY'}
+                        </span>
+                      </button>
                     </div>
                   </div>
-                );
-              }
+
+                  {/* Hidden by default inside SADIYA; reveals when SADIYA is tapped or while playing */}
+                  <div
+                    className={
+                      isVoiceRevealed || isVoicePlaying
+                        ? 'rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-2'
+                        : 'hidden'
+                    }
+                  >
+                    <audio
+                      ref={(el) => {
+                        voiceAudioRefs.current[item.id] = el;
+                      }}
+                      src={resolvedSrc}
+                      controls
+                      preload="metadata"
+                      onPlay={() => setPlayingVoiceId(item.id)}
+                      onPause={() =>
+                        setPlayingVoiceId((prev) => (prev === item.id ? null : prev))
+                      }
+                      onEnded={() =>
+                        setPlayingVoiceId((prev) => (prev === item.id ? null : prev))
+                      }
+                      className="w-full h-10"
+                    />
+                  </div>
+
+                  {isConfirming && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs">
+                      <span className="text-red-700 dark:text-red-200 font-medium">
+                        {t.mediaDeleteConfirm}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onDeleteProfileMedia(item.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                        >
+                          {t.confirmDelete}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200"
+                        >
+                          {t.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+            {filteredCategoryItems.map((item) => {
+              const isConfirming = confirmDeleteId === item.id;
+              const isCopied = copiedMediaId === item.id;
+              const isDownloading = Boolean(downloadingIds[item.id]);
+              const resolvedSrc =
+                item.dataUrl || mediaUrls[item.id] || getCachedProfileMediaObjectUrl(item.id);
+              const isLoadingMedia = Boolean(loadingMediaIds[item.id]);
 
               return (
                 <div
                   key={item.id}
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between shadow-xs"
                 >
-
                   {/* VIDEO Player (Full uncropped video on display + fullscreen lightbox) */}
                   {item.kind === 'video' && (
                     <div className="relative bg-black flex items-center justify-center min-h-[180px] group">
@@ -3929,40 +4103,89 @@ export function SecurityBackupView({
             </div>
 
             {editingPhotoPost.items[0]?.kind === 'voice' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  {t.mediaVoiceSourceLabel}
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {VOICE_SOURCES.map((src) => {
-                    const active = editingPhotoPost.category === src;
-                    return (
+              <>
+                <div className="flex items-center gap-3">
+                  {editingPhotoPost.thumbnailDataUrl ? (
+                    <img
+                      src={editingPhotoPost.thumbnailDataUrl}
+                      alt={editingPhotoPost.title || 'VOICE'}
+                      className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                      <Mic className="w-5 h-5" />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer transition-colors">
+                      <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        {editingPhotoPost.thumbnailDataUrl
+                          ? t.mediaApkChangeThumbnailBtn
+                          : t.mediaApkPickThumbnailBtn}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={savingPhotoEdit}
+                        onChange={handleEditVoiceThumbnail}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    {editingPhotoPost.thumbnailDataUrl && (
                       <button
-                        key={src}
                         type="button"
                         disabled={savingPhotoEdit}
                         onClick={() =>
                           setEditingPhotoPost((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  category: prev.category === src ? undefined : src,
-                                }
-                              : prev
+                            prev ? { ...prev, thumbnailDataUrl: undefined } : prev
                           )
                         }
-                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold tracking-wide transition-colors ${
-                          active
-                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
-                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                        }`}
+                        className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
                       >
-                        {src}
+                        {t.mediaApkRemoveThumbnailBtn}
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
-              </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    {t.mediaVoiceSourceLabel}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {VOICE_SOURCES.map((src) => {
+                      const active = editingPhotoPost.category === src;
+                      return (
+                        <button
+                          key={src}
+                          type="button"
+                          disabled={savingPhotoEdit}
+                          onClick={() =>
+                            setEditingPhotoPost((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    category: prev.category === src ? undefined : src,
+                                  }
+                                : prev
+                            )
+                          }
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold tracking-wide transition-colors ${
+                            active
+                              ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {src}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
             )}
 
             <div>
