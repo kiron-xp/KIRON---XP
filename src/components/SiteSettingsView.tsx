@@ -17,7 +17,7 @@ import { compressImageForVault, sha256Hex, verifySiteEntryPassword } from '../li
 import { Language, SiteEntryConfig } from '../types';
 import { SOCIAL_APPS, SocialAppLogoSvg } from './SocialAppIcons';
 
-const DEFAULT_GATE_WALLPAPER_URL = `${import.meta.env.BASE_URL}assets/aistudio/file_0000000063188246b2dc4e77b1130652_ad6f1a5e.webp`;
+const DEFAULT_GATE_WALLPAPER_URL = `${import.meta.env.BASE_URL}gate-wallpaper.webp`;
 const OVERLAY_STEPS = [0, 10, 20, 25, 30, 40, 50, 60, 70, 80];
 
 interface SiteSettingsViewProps {

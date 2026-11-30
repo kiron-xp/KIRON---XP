@@ -546,13 +546,18 @@ export function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
   const base64 = dataUrl.slice(commaIdx + 1);
   const mimeMatch = header.match(/data:([^;]+);/i);
   const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
-  const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
+  const SLICE_SIZE = 3 * 1024 * 1024; // multiple of 4 so base64 boundaries stay aligned
+  const byteArrays: Uint8Array<ArrayBuffer>[] = [];
+  for (let offset = 0; offset < base64.length; offset += SLICE_SIZE) {
+    const slice = base64.slice(offset, offset + SLICE_SIZE);
+    const binary = atob(slice);
+    const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    byteArrays.push(bytes);
   }
-  return new Blob([bytes], { type: mime });
+  return new Blob(byteArrays, { type: mime });
 }
 
 export async function loadProfileMediaObjectUrl(
@@ -782,6 +787,7 @@ export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Pr
 
 export function isQuotaExceededError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? '');
+  const lower = msg.toLowerCase();
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
@@ -790,9 +796,11 @@ export function isQuotaExceededError(error: unknown): boolean {
     msg === 'QUOTA_EXCEEDED' ||
     code === 'resource-exhausted' ||
     code === 'unavailable' ||
-    msg.includes('Quota limit exceeded') ||
-    msg.includes('Quota exceeded') ||
-    msg.includes('RESOURCE_EXHAUSTED')
+    code === 'deadline-exceeded' ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('client is offline')
   );
 }
 
@@ -823,7 +831,11 @@ export async function flushPendingMediaOps(): Promise<void> {
             entryToSync = { ...entryToSync, dataUrl: restoredDataUrl };
           }
         }
-        await saveProfileMediaDoc(entryToSync);
+        if (!entryToSync.dataUrl && entryToSync.chunkCount > 0) {
+          await updateProfileMediaDoc(entryToSync, { newFilePicked: false });
+        } else {
+          await saveProfileMediaDoc(entryToSync);
+        }
         await removePendingMediaOp(op.id);
       }
     } catch (err) {
