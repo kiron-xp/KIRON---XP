@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Dices,
   Eye,
   EyeOff,
   ImagePlus,
@@ -9,7 +8,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { Translations } from '../lib/i18n';
-import { generateRandomBase32, isValidBase32, normalizeBase32 } from '../lib/crypto/base32';
+import { isValidBase32, normalizeBase32 } from '../lib/crypto/base32';
 import { buildOtpAuthUri, generateHOTP, generateTOTP } from '../lib/crypto/otp';
 import { resizeImageToDataUrl } from '../lib/storage';
 import { AccountEntry, OtpAlgorithm, OtpDigits, OtpType, TotpPeriod } from '../types';
@@ -25,7 +24,7 @@ const ACCOUNT_CATEGORIES = [
   'IMO',
   'TIK TOK',
   'GOOGLE',
-  'OTHER',
+  'PARCONL',
 ] as const;
 
 interface AddAccountViewProps {
@@ -61,7 +60,11 @@ export function AddAccountView({
   useEffect(() => {
     if (editingAccount) {
       setIssuer(editingAccount.issuer);
-      setCategory(editingAccount.category || 'WHATSAPP');
+      setCategory(
+        editingAccount.category === 'OTHER'
+          ? 'PARCONL'
+          : editingAccount.category || 'WHATSAPP'
+      );
       setCaption(editingAccount.caption || '');
       setSecret(editingAccount.secret);
       setType(editingAccount.type);
@@ -123,11 +126,6 @@ export function AddAccountView({
       window.clearInterval(timer);
     };
   }, [secret, type, algorithm, digits, period, counter]);
-
-  const handleGenerateRandom = () => {
-    setSecret(generateRandomBase32(20));
-    setErrorMsg('');
-  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -264,21 +262,11 @@ export function AddAccountView({
             </div>
           </div>
 
-          {/* Base32 Secret Key + Random Generator */}
+          {/* Base32 Secret Key */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                {t.secretKeyLabel}
-              </label>
-              <button
-                type="button"
-                onClick={handleGenerateRandom}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300"
-              >
-                <Dices className="w-3.5 h-3.5" />
-                <span>{t.generateRandomKey}</span>
-              </button>
-            </div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              {t.secretKeyLabel}
+            </label>
             <div className="relative">
               <input
                 type={showSecret ? 'text' : 'password'}
