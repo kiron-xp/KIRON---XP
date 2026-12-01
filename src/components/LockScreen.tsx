@@ -453,17 +453,24 @@ export function LockScreen({
           {noticeBoardText && (
             <section
               aria-label={lang === 'bn' ? 'নোটস বোর্ড' : 'Notice Board'}
-              className="w-full max-w-[420px] sm:max-w-[480px] mx-auto mt-4 sm:mt-5 rounded-2xl bg-black/55 backdrop-blur-md border border-white/20 px-4 sm:px-5 py-3.5 text-center shadow-[0_12px_28px_rgba(0,0,0,0.45)]"
+              className="w-full max-w-[420px] sm:max-w-[480px] mx-auto mt-4 sm:mt-5 rounded-2xl bg-black/55 backdrop-blur-md border border-white/20 px-4 sm:px-5 py-3.5 text-left shadow-[0_12px_28px_rgba(0,0,0,0.45)]"
             >
               <div className="flex items-center justify-center gap-2 pb-2 mb-2.5 border-b border-white/15">
                 <Megaphone className="w-4 h-4 text-amber-300 shrink-0" />
-                <h2 className="text-sm font-bold tracking-wide text-amber-300">
+                <h2 className="text-sm font-bold tracking-wide text-amber-300 text-center">
                   {lang === 'bn' ? 'নোটস বোর্ড' : 'Notice Board'}
                 </h2>
               </div>
-              <p className="text-sm sm:text-[15px] leading-relaxed font-medium text-white text-center whitespace-pre-line break-words max-h-32 overflow-y-auto select-text">
-                {noticeBoardText}
-              </p>
+              <div className="w-full text-sm sm:text-[15px] leading-relaxed font-medium text-white text-left max-h-36 overflow-y-auto select-text space-y-0.5">
+                {noticeBoardText.split(/\r?\n/).map((line, index) => (
+                  <div
+                    key={index}
+                    className="w-full text-left whitespace-pre-wrap break-words min-h-[1.35em]"
+                  >
+                    {line.length > 0 ? line : '\u00A0'}
+                  </div>
+                ))}
+              </div>
             </section>
           )}
         </div>
