@@ -44,9 +44,11 @@ import {
   isQuotaExceededError,
   loadCachedSiteEntryConfig,
   migrateLocalDataToFirestoreOnce,
+  refreshSiteEntryConfigFromServer,
   sanitizeDocId,
   saveProfileMediaDoc,
   saveSiteEntryConfig,
+  saveSiteNoticeOnly,
   subscribeToSharedVault,
   subscribeToSiteEntryConfig,
   updateProfileMediaDoc,
@@ -278,7 +280,23 @@ export default function App() {
         setFirestoreQuotaExceeded(true);
       }
     );
-    return () => unsubscribe();
+    const syncSiteConfig = () => {
+      if (document.visibilityState === 'hidden') return;
+      void flushPendingSiteEntryConfig().then(() => {
+        void refreshSiteEntryConfigFromServer((fresh) => {
+          setSiteConfig(fresh);
+        });
+      });
+    };
+    window.addEventListener('online', syncSiteConfig);
+    window.addEventListener('focus', syncSiteConfig);
+    document.addEventListener('visibilitychange', syncSiteConfig);
+    return () => {
+      window.removeEventListener('online', syncSiteConfig);
+      window.removeEventListener('focus', syncSiteConfig);
+      document.removeEventListener('visibilitychange', syncSiteConfig);
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -1059,12 +1077,34 @@ export default function App() {
     setSiteConfig(next);
     try {
       const saved = await saveSiteEntryConfig(next);
+      setFirestoreQuotaExceeded(false);
       setSiteConfig(saved);
     } catch (err) {
       if (!isQuotaExceededError(err)) {
         throw err;
       }
       setFirestoreQuotaExceeded(true);
+    }
+  };
+
+  const handleSaveSiteNoticeOnly = async (nextNotice: string): Promise<boolean> => {
+    const optimistic: SiteEntryConfig = {
+      ...siteConfig,
+      noticeBoard: nextNotice.trim(),
+      updatedAt: Date.now(),
+    };
+    setSiteConfig(optimistic);
+    try {
+      const saved = await saveSiteNoticeOnly(siteConfig, nextNotice);
+      setFirestoreQuotaExceeded(false);
+      setSiteConfig(saved);
+      return true;
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+        return false;
+      }
+      throw err;
     }
   };
 
@@ -1510,12 +1550,22 @@ export default function App() {
                         setSavingSadiyaNotice(true);
                         setSadiyaNoticeDraft('');
                         try {
-                          await handleSaveSiteConfig({
-                            ...siteConfig,
-                            noticeBoard: '',
-                            updatedAt: Date.now(),
-                          });
-                          showToast(lang === 'bn' ? 'নোটিস মুছে ফেলা হয়েছে।' : 'Notice deleted.');
+                          const synced = await handleSaveSiteNoticeOnly('');
+                          showToast(
+                            synced
+                              ? lang === 'bn'
+                                ? 'নোটিস লাইভ থেকে মুছে ফেলা হয়েছে।'
+                                : 'Notice deleted live for all users.'
+                              : lang === 'bn'
+                              ? 'ক্লাউড কোটা শেষ — শুধু এই ডিভাইস থেকে মুছেছে।'
+                              : 'Cloud quota reached — deleted locally only.'
+                          );
+                        } catch {
+                          showToast(
+                            lang === 'bn'
+                              ? 'নোটিস মুছতে সমস্যা হয়েছে।'
+                              : 'Failed to delete notice.'
+                          );
                         } finally {
                           setSavingSadiyaNotice(false);
                         }
@@ -1535,13 +1585,23 @@ export default function App() {
                     onClick={async () => {
                       setSavingSadiyaNotice(true);
                       try {
-                        await handleSaveSiteConfig({
-                          ...siteConfig,
-                          noticeBoard: sadiyaNoticeDraft.trim(),
-                          updatedAt: Date.now(),
-                        });
-                        showToast(lang === 'bn' ? 'নোটিস সেভ হয়েছে।' : 'Notice saved.');
+                        const synced = await handleSaveSiteNoticeOnly(sadiyaNoticeDraft);
+                        showToast(
+                          synced
+                            ? lang === 'bn'
+                              ? 'নোটিস লাইভে সেভ হয়েছে — সবাই এখন দেখতে পাবে।'
+                              : 'Notice saved live for all users.'
+                            : lang === 'bn'
+                            ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — শুধু এই ডিভাইসে সেভ হয়েছে।'
+                            : 'Daily cloud write quota reached — saved locally only.'
+                        );
                         setSadiyaModalOpen(false);
+                      } catch {
+                        showToast(
+                          lang === 'bn'
+                            ? 'নোটিস সেভ করতে সমস্যা হয়েছে।'
+                            : 'Failed to save notice.'
+                        );
                       } finally {
                         setSavingSadiyaNotice(false);
                       }

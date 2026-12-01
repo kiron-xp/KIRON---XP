@@ -3,6 +3,7 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   orderBy,
@@ -136,10 +137,14 @@ async function runFirestoreWrite<T>(
   operationType: OperationType,
   path: string,
   timeoutMs: number = 4500,
-  writeUnits: number | ((result: T) => number) = 1
+  writeUnits: number | ((result: T) => number) = 1,
+  bypassBlockedCheck: boolean = false
 ): Promise<T> {
-  if (isFirestoreWriteBlocked()) {
+  if (!bypassBlockedCheck && isFirestoreWriteBlocked()) {
     throw new Error('QUOTA_EXCEEDED');
+  }
+  if (bypassBlockedCheck) {
+    resumeFirestoreNetwork();
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -536,7 +541,8 @@ export async function upsertAccountDoc(account: AccountEntry): Promise<void> {
     OperationType.WRITE,
     path,
     4500,
-    estimateDocWriteUnits(payload)
+    estimateDocWriteUnits(payload),
+    true
   );
 }
 
@@ -546,7 +552,10 @@ export async function deleteAccountDoc(id: string): Promise<void> {
   await runFirestoreWrite(
     () => deleteDoc(doc(db, ACCOUNTS_PATH, docId)),
     OperationType.DELETE,
-    path
+    path,
+    4500,
+    1,
+    true
   );
 }
 
@@ -559,7 +568,8 @@ export async function upsertEmailDoc(entry: EmailEntry): Promise<void> {
     OperationType.WRITE,
     path,
     4500,
-    estimateDocWriteUnits(payload)
+    estimateDocWriteUnits(payload),
+    true
   );
 }
 
@@ -569,7 +579,10 @@ export async function deleteEmailDoc(id: string): Promise<void> {
   await runFirestoreWrite(
     () => deleteDoc(doc(db, EMAILS_PATH, docId)),
     OperationType.DELETE,
-    path
+    path,
+    4500,
+    1,
+    true
   );
 }
 
@@ -582,7 +595,8 @@ export async function upsertNoteDoc(note: NoteEntry): Promise<void> {
     OperationType.WRITE,
     path,
     4500,
-    estimateDocWriteUnits(payload)
+    estimateDocWriteUnits(payload),
+    true
   );
 }
 
@@ -592,7 +606,10 @@ export async function deleteNoteDoc(id: string): Promise<void> {
   await runFirestoreWrite(
     () => deleteDoc(doc(db, NOTES_PATH, docId)),
     OperationType.DELETE,
-    path
+    path,
+    4500,
+    1,
+    true
   );
 }
 
@@ -604,7 +621,8 @@ export async function upsertSheetDoc(sheet: SheetEntry): Promise<void> {
     OperationType.WRITE,
     path,
     4500,
-    estimateDocWriteUnits(payload)
+    estimateDocWriteUnits(payload),
+    true
   );
 }
 
@@ -614,7 +632,10 @@ export async function deleteSheetDoc(id: string): Promise<void> {
   await runFirestoreWrite(
     () => deleteDoc(doc(db, SHEETS_PATH, docId)),
     OperationType.DELETE,
-    path
+    path,
+    4500,
+    1,
+    true
   );
 }
 
@@ -640,7 +661,8 @@ export async function replaceRecoveryCodesInFirestore(
     OperationType.WRITE,
     RECOVERY_PATH,
     4500,
-    Math.max(1, writeUnits)
+    Math.max(1, writeUnits),
+    true
   );
 }
 
@@ -704,11 +726,12 @@ function cleanProfileMediaPayload(
 export async function saveProfileMediaDoc(
   entry: ProfileMediaEntry,
   onProgress?: (pct: number) => void,
-  options?: { skipBlobCache?: boolean }
+  options?: { skipBlobCache?: boolean; isBackgroundSync?: boolean }
 ): Promise<ProfileMediaEntry> {
   const docId = sanitizeDocId(entry.id);
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
   const rawData = entry.dataUrl ?? '';
+  const bypassBlockedCheck = !options?.isBackgroundSync;
 
   try {
     if (rawData && !options?.skipBlobCache) {
@@ -716,7 +739,7 @@ export async function saveProfileMediaDoc(
       void saveCachedMediaBlob(docId, blobForCache);
     }
 
-    if (isFirestoreWriteBlocked()) {
+    if (!bypassBlockedCheck && isFirestoreWriteBlocked()) {
       throw new Error('QUOTA_EXCEEDED');
     }
 
@@ -728,7 +751,8 @@ export async function saveProfileMediaDoc(
         OperationType.WRITE,
         path,
         15000,
-        estimateDocWriteUnits(payload)
+        estimateDocWriteUnits(payload),
+        bypassBlockedCheck
       );
       onProgress?.(100);
       return { ...entry, id: docId, chunkCount: 0, dataUrl: rawData || undefined };
@@ -746,7 +770,8 @@ export async function saveProfileMediaDoc(
       OperationType.WRITE,
       path,
       15000,
-      estimateDocWriteUnits(parentPayload)
+      estimateDocWriteUnits(parentPayload),
+      bypassBlockedCheck
     );
     onProgress?.(62);
 
@@ -778,7 +803,8 @@ export async function saveProfileMediaDoc(
         OperationType.WRITE,
         `${path}/chunks`,
         25000,
-        batchWriteUnits
+        batchWriteUnits,
+        bypassBlockedCheck
       );
       onProgress?.(Math.min(99, Math.round(62 + (batchEnd / totalChunks) * 37)));
     }
@@ -890,7 +916,10 @@ export async function loadProfileMediaObjectUrl(
 
 export const loadProfileMediaVideoObjectUrl = loadProfileMediaObjectUrl;
 
-export async function deleteProfileMediaDoc(id: string): Promise<void> {
+export async function deleteProfileMediaDoc(
+  id: string,
+  options?: { isBackgroundSync?: boolean }
+): Promise<void> {
   const docId = sanitizeDocId(id);
   const cached = mediaObjectUrlCache.get(docId);
   if (cached && cached.startsWith('blob:')) {
@@ -898,7 +927,8 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
   }
   mediaObjectUrlCache.delete(docId);
   void deleteCachedMediaBlob(docId);
-  if (isFirestoreWriteBlocked()) {
+  const bypassBlockedCheck = !options?.isBackgroundSync;
+  if (!bypassBlockedCheck && isFirestoreWriteBlocked()) {
     throw new Error('QUOTA_EXCEEDED');
   }
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
@@ -926,17 +956,24 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
     OperationType.DELETE,
     path,
     15000,
-    (units) => units
+    (units) => units,
+    bypassBlockedCheck
   );
 }
 
 export async function updateProfileMediaDoc(
   updatedEntry: ProfileMediaEntry,
-  options?: { newFilePicked?: boolean; onProgress?: (pct: number) => void; skipBlobCache?: boolean }
+  options?: {
+    newFilePicked?: boolean;
+    onProgress?: (pct: number) => void;
+    skipBlobCache?: boolean;
+    isBackgroundSync?: boolean;
+  }
 ): Promise<ProfileMediaEntry> {
   const docId = sanitizeDocId(updatedEntry.id);
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
   const now = Date.now();
+  const bypassBlockedCheck = !options?.isBackgroundSync;
 
   if (options?.newFilePicked) {
     const cached = mediaObjectUrlCache.get(docId);
@@ -947,7 +984,7 @@ export async function updateProfileMediaDoc(
     if (!options.skipBlobCache) {
       void deleteCachedMediaBlob(docId);
     }
-    if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) {
+    if (!bypassBlockedCheck && isFirestoreWriteBlocked()) {
       throw new Error('QUOTA_EXCEEDED');
     }
     await runFirestoreWrite(
@@ -966,12 +1003,13 @@ export async function updateProfileMediaDoc(
       OperationType.DELETE,
       `${path}/chunks`,
       15000,
-      (units) => units
+      (units) => units,
+      bypassBlockedCheck
     );
     return saveProfileMediaDoc(
       { ...updatedEntry, id: docId, updatedAt: now },
       options.onProgress,
-      { skipBlobCache: options.skipBlobCache }
+      { skipBlobCache: options.skipBlobCache, isBackgroundSync: options?.isBackgroundSync }
     );
   }
 
@@ -1002,7 +1040,8 @@ export async function updateProfileMediaDoc(
     OperationType.WRITE,
     path,
     12000,
-    estimateDocWriteUnits(patch)
+    estimateDocWriteUnits(patch),
+    bypassBlockedCheck
   );
   options?.onProgress?.(100);
   return {
@@ -1133,7 +1172,7 @@ export async function flushPendingMediaOps(): Promise<void> {
     if (isFirestoreWriteBlocked()) break;
     try {
       if (op.type === 'delete') {
-        await deleteProfileMediaDoc(op.id);
+        await deleteProfileMediaDoc(op.id, { isBackgroundSync: true });
         await removePendingMediaOp(op.id);
       } else {
         let entryToSync = op.entry;
@@ -1145,9 +1184,12 @@ export async function flushPendingMediaOps(): Promise<void> {
           }
         }
         if (!entryToSync.dataUrl && entryToSync.chunkCount > 0) {
-          await updateProfileMediaDoc(entryToSync, { newFilePicked: false });
+          await updateProfileMediaDoc(entryToSync, {
+            newFilePicked: false,
+            isBackgroundSync: true,
+          });
         } else {
-          await saveProfileMediaDoc(entryToSync);
+          await saveProfileMediaDoc(entryToSync, undefined, { isBackgroundSync: true });
         }
         await removePendingMediaOp(op.id);
       }
@@ -1357,10 +1399,12 @@ function cleanSiteEntryConfigPayload(config: SiteEntryConfig): Record<string, un
   ) {
     payload.wallpaperDataUrl = config.wallpaperDataUrl;
   }
+  const wpLen = typeof payload.wallpaperDataUrl === 'string' ? payload.wallpaperDataUrl.length : 0;
   if (
     typeof config.insideWallpaperDataUrl === 'string' &&
     config.insideWallpaperDataUrl.length > 0 &&
-    config.insideWallpaperDataUrl.length <= 750000
+    config.insideWallpaperDataUrl.length <= 750000 &&
+    wpLen + config.insideWallpaperDataUrl.length <= 880000
   ) {
     payload.insideWallpaperDataUrl = config.insideWallpaperDataUrl;
   }
@@ -1423,10 +1467,61 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
     OperationType.WRITE,
     path,
     12000,
-    estimateDocWriteUnits(payload)
+    estimateDocWriteUnits(payload),
+    true
   );
   clearPendingSiteConfigSync();
   return normalized;
+}
+
+export async function saveSiteNoticeOnly(
+  baseConfig: SiteEntryConfig,
+  noticeText: string
+): Promise<SiteEntryConfig> {
+  const cleanNotice = String(noticeText ?? '').trim().slice(0, 600);
+  const updatedAt = Date.now();
+  const nextConfig: SiteEntryConfig = {
+    ...baseConfig,
+    id: SITE_CONFIG_DOC_ID,
+    noticeBoard: cleanNotice,
+    updatedAt,
+  };
+  markPendingSiteConfigSync(updatedAt);
+  cacheSiteEntryConfig(nextConfig);
+
+  const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
+  const docRef = doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID);
+  const fullPayload = cleanSiteEntryConfigPayload(nextConfig);
+  fullPayload.updatedAt = updatedAt;
+
+  await runFirestoreWrite(
+    async () => {
+      try {
+        await updateDoc(docRef, {
+          noticeBoard: cleanNotice ? cleanNotice : deleteField(),
+          updatedAt,
+        });
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : '';
+        if (code === 'not-found' || code === 'permission-denied') {
+          await setDoc(docRef, fullPayload);
+        } else {
+          throw err;
+        }
+      }
+    },
+    OperationType.WRITE,
+    path,
+    8000,
+    1,
+    true
+  );
+
+  clearPendingSiteConfigSync();
+  return nextConfig;
 }
 
 let flushingSiteConfig = false;
@@ -1454,6 +1549,30 @@ export async function flushPendingSiteEntryConfig(): Promise<void> {
   }
 }
 
+export async function refreshSiteEntryConfigFromServer(
+  onConfig: (config: SiteEntryConfig) => void
+): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
+  if (getPendingSiteConfigTimestamp() > 0) return;
+  try {
+    const snapshot = await getDocFromServer(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID));
+    if (!snapshot.exists()) return;
+    const raw = snapshot.data() as Partial<SiteEntryConfig>;
+    recordFirestoreReadUnits(estimateDocReadUnits(raw));
+    clearFirestoreQuotaCooldown();
+    const next: SiteEntryConfig = {
+      ...DEFAULT_SITE_ENTRY_CONFIG,
+      ...raw,
+      id: SITE_CONFIG_DOC_ID,
+      noticeBoard: typeof raw.noticeBoard === 'string' ? raw.noticeBoard : '',
+    };
+    cacheSiteEntryConfig(next);
+    onConfig(next);
+  } catch {
+    // Ignore transient offline/cooldown errors on background refresh
+  }
+}
+
 export function subscribeToSiteEntryConfig(
   onConfig: (config: SiteEntryConfig) => void,
   onQuotaExceeded?: () => void
@@ -1467,22 +1586,20 @@ export function subscribeToSiteEntryConfig(
       }
       if (!snapshot.exists()) return;
       const raw = snapshot.data() as Partial<SiteEntryConfig>;
-      const remoteUpdatedAt =
-        typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
       const cached = loadCachedSiteEntryConfig();
       const pendingTs = getPendingSiteConfigTimestamp();
-      const savedNotice = loadSavedSiteNotice();
 
-      // Never overwrite newer unsynced local settings / Notice Board with an older Firestore doc
-      if (
-        pendingTs > 0 ||
-        (cached.updatedAt || 0) > remoteUpdatedAt ||
-        (savedNotice !== null && savedNotice.updatedAt > remoteUpdatedAt)
-      ) {
+      // Only hold local cache if THIS device has an unsynced local write waiting in outbox;
+      // otherwise any live server snapshot from Firestore always wins immediately across all devices
+      if (pendingTs > 0 && !snapshot.metadata.hasPendingWrites) {
         onConfig(cached);
-        if (pendingTs > 0 && !isFirestoreWriteBlocked()) {
+        if (!isFirestoreWriteBlocked()) {
           void flushPendingSiteEntryConfig();
         }
+        return;
+      }
+
+      if (snapshot.metadata.fromCache && !cached.updatedAt) {
         return;
       }
 
@@ -1490,8 +1607,11 @@ export function subscribeToSiteEntryConfig(
         ...DEFAULT_SITE_ENTRY_CONFIG,
         ...raw,
         id: SITE_CONFIG_DOC_ID,
+        noticeBoard: typeof raw.noticeBoard === 'string' ? raw.noticeBoard : '',
       };
-      cacheSiteEntryConfig(next);
+      if (!snapshot.metadata.fromCache) {
+        cacheSiteEntryConfig(next);
+      }
       onConfig(next);
     },
     (error) => {
