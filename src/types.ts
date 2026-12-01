@@ -123,6 +123,7 @@ export interface SiteEntryConfig {
   lockDesc: string;
   unlockBtnText: string;
   bio: string;
+  noticeBoard?: string;
   telegramUrl?: string;
   whatsappUrl?: string;
   tiktokUrl?: string;

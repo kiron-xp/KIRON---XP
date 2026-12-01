@@ -1,5 +1,17 @@
 import React, { useState } from 'react';
-import { Check, Copy, Eye, EyeOff, Globe, Lock, Moon, ShieldAlert, Sun, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Globe,
+  Lock,
+  Megaphone,
+  Moon,
+  ShieldAlert,
+  Sun,
+  X,
+} from 'lucide-react';
 import { Translations } from '../lib/i18n';
 import { Language, SiteEntryConfig, ThemeMode } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -109,6 +121,7 @@ export function LockScreen({
   const showCenterLogo = siteConfig ? siteConfig.showLogo !== false : true;
   const showSocials = siteConfig ? siteConfig.showSocialLinks !== false : true;
   const bioText = siteConfig?.bio?.trim() ?? '';
+  const noticeBoardText = siteConfig?.noticeBoard?.trim() ?? '';
 
   return (
     <div
@@ -345,7 +358,7 @@ export function LockScreen({
 
       {/* Higher Positioned Centered 5-Column App Grid with comfortable horizontal & vertical spacing */}
       {isSiteGate && (
-        <div className="relative z-10 flex-1 flex flex-col items-center justify-start pt-5 sm:pt-8 pb-2 px-4 sm:px-6 min-h-0">
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-start pt-4 sm:pt-7 pb-2 px-4 sm:px-6 min-h-0 overflow-y-auto overscroll-contain">
           {showSocials && (
             <div className="w-full max-w-[420px] sm:max-w-[480px] mx-auto grid grid-cols-5 gap-x-4 gap-y-5 min-[390px]:gap-x-5 min-[390px]:gap-y-5 sm:gap-x-7 sm:gap-y-7 justify-items-center">
               {SOCIAL_APPS.map((app) => {
@@ -435,6 +448,23 @@ export function LockScreen({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+          )}
+
+          {noticeBoardText && (
+            <section
+              aria-label={lang === 'bn' ? 'নোটস বোর্ড' : 'Notice Board'}
+              className="w-full max-w-[420px] sm:max-w-[480px] mx-auto mt-4 sm:mt-5 rounded-2xl bg-black/55 backdrop-blur-md border border-white/20 px-4 py-3 text-left shadow-[0_12px_28px_rgba(0,0,0,0.45)]"
+            >
+              <div className="flex items-center gap-2 pb-2 mb-2 border-b border-white/15">
+                <Megaphone className="w-4 h-4 text-amber-300 shrink-0" />
+                <h2 className="text-xs font-bold tracking-wide text-amber-300">
+                  {lang === 'bn' ? 'নোটস বোর্ড' : 'Notice Board'}
+                </h2>
+              </div>
+              <p className="text-xs sm:text-[13px] leading-relaxed text-white/95 whitespace-pre-line break-words max-h-24 overflow-y-auto select-text">
+                {noticeBoardText}
+              </p>
+            </section>
           )}
         </div>
       )}

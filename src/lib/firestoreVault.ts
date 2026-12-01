@@ -165,6 +165,7 @@ export const DEFAULT_SITE_ENTRY_CONFIG: SiteEntryConfig = {
   lockDesc: 'ENTER YOUR PASSWORD TO ACCESS THE WEBSITE',
   unlockBtnText: '',
   bio: '',
+  noticeBoard: '',
   telegramUrl: '',
   whatsappUrl: '',
   tiktokUrl: '',
@@ -612,6 +613,7 @@ export async function saveProfileMediaDoc(
 
     if (rawData.length <= INLINE_MEDIA_MAX_CHARS) {
       const payload = cleanProfileMediaPayload({ ...entry, id: docId }, rawData, 0);
+      onProgress?.(65);
       await runFirestoreWrite(
         () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload),
         OperationType.WRITE,
@@ -628,15 +630,16 @@ export async function saveProfileMediaDoc(
     }
 
     const parentPayload = cleanProfileMediaPayload({ ...entry, id: docId }, '', totalChunks);
+    onProgress?.(55);
     await runFirestoreWrite(
       () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload),
       OperationType.WRITE,
       path,
       15000
     );
-    onProgress?.(12);
+    onProgress?.(62);
 
-    const CHUNK_BATCH = 24;
+    const CHUNK_BATCH = 8;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
       const batchEnd = Math.min(totalChunks, start + CHUNK_BATCH);
       await runFirestoreWrite(
@@ -660,9 +663,10 @@ export async function saveProfileMediaDoc(
         `${path}/chunks`,
         25000
       );
-      onProgress?.(Math.min(100, Math.round(12 + (batchEnd / totalChunks) * 88)));
+      onProgress?.(Math.min(99, Math.round(62 + (batchEnd / totalChunks) * 37)));
     }
 
+    onProgress?.(100);
     return { ...entry, id: docId, chunkCount: totalChunks, dataUrl: undefined };
   } catch (error) {
     if (error instanceof Error && (error.message === 'VIDEO_TOO_LARGE' || error.message === 'QUOTA_EXCEEDED')) {
@@ -1207,6 +1211,9 @@ function cleanSiteEntryConfigPayload(config: SiteEntryConfig): Record<string, un
     'telegramUrl2',
   ] as const;
 
+  if (typeof config.noticeBoard === 'string' && config.noticeBoard.trim().length > 0) {
+    payload.noticeBoard = config.noticeBoard.trim().slice(0, 600);
+  }
   for (const key of optionalSocialKeys) {
     const val = config[key];
     if (typeof val === 'string' && val.trim().length > 0) {
@@ -1253,6 +1260,7 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
     lockDesc: String(payload.lockDesc),
     unlockBtnText: String(payload.unlockBtnText),
     bio: String(payload.bio),
+    noticeBoard: typeof payload.noticeBoard === 'string' ? payload.noticeBoard : '',
     telegramUrl: typeof payload.telegramUrl === 'string' ? payload.telegramUrl : '',
     whatsappUrl: typeof payload.whatsappUrl === 'string' ? payload.whatsappUrl : '',
     tiktokUrl: typeof payload.tiktokUrl === 'string' ? payload.tiktokUrl : '',

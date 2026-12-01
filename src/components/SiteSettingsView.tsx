@@ -7,6 +7,7 @@ import {
   ImagePlus,
   KeyRound,
   Lock,
+  Megaphone,
   RotateCcw,
   Save,
   ShieldAlert,
@@ -47,6 +48,7 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
   const [lockDesc, setLockDesc] = useState(config.lockDesc);
   const [unlockBtnText, setUnlockBtnText] = useState(config.unlockBtnText);
   const [bio, setBio] = useState(config.bio);
+  const [noticeBoard, setNoticeBoard] = useState(config.noticeBoard ?? '');
   const [telegramUrl, setTelegramUrl] = useState(config.telegramUrl ?? '');
   const [whatsappUrl, setWhatsappUrl] = useState(config.whatsappUrl ?? '');
   const [tiktokUrl, setTiktokUrl] = useState(config.tiktokUrl ?? '');
@@ -103,6 +105,7 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
     setLockDesc(config.lockDesc);
     setUnlockBtnText(config.unlockBtnText);
     setBio(config.bio);
+    setNoticeBoard(config.noticeBoard ?? '');
     setTelegramUrl(config.telegramUrl ?? '');
     setWhatsappUrl(config.whatsappUrl ?? '');
     setTiktokUrl(config.tiktokUrl ?? '');
@@ -126,6 +129,7 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
     lockDesc,
     unlockBtnText,
     bio,
+    noticeBoard: noticeBoard.trim(),
     telegramUrl: telegramUrl.trim(),
     whatsappUrl: whatsappUrl.trim(),
     tiktokUrl: tiktokUrl.trim(),
@@ -295,6 +299,7 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
     setShowSocialLinks(true);
     setOverlayOpacity(25);
     setWallpaperDataUrl(undefined);
+    setNoticeBoard('');
     setSettingsMsg(null);
     setSettingsErr(null);
   };
@@ -683,6 +688,39 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
               }
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <Megaphone className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                <span>
+                  {isBn
+                    ? 'নোটস বোর্ড / নোটিস (হোম পেজের মাঝখানে দেখাবে)'
+                    : 'Notice Board (Shown between apps & bio)'}
+                </span>
+              </label>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                {noticeBoard.length}/600
+              </span>
+            </div>
+            <textarea
+              rows={3}
+              maxLength={600}
+              value={noticeBoard}
+              onChange={(e) => setNoticeBoard(e.target.value)}
+              placeholder={
+                isBn
+                  ? 'এখানে যেকোনো গুরুত্বপূর্ণ নোটিস বা ঘোষণা লিখুন... সোশ্যাল মিডিয়া অ্যাপের নিচে এবং বায়োর উপরে সুন্দর করে দেখাবে।'
+                  : 'Write an announcement or notice here (displayed between the social app icons and the bottom bio)...'
+              }
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              {isBn
+                ? 'সোশ্যাল মিডিয়া অ্যাপের নিচে এবং বায়োর উপরে মাঝখানে দেখাবে। খালি রাখলে বোর্ড দেখাবে না।'
+                : 'Shown centered below the social media apps and above the bottom bio. Leave blank to hide.'}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

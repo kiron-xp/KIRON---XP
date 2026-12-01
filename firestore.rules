@@ -135,7 +135,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'headerTitle', 'lockTitle', 'lockDesc', 'unlockBtnText',
-          'bio', 'telegramUrl', 'whatsappUrl', 'tiktokUrl', 'instagramUrl',
+          'bio', 'noticeBoard', 'telegramUrl', 'whatsappUrl', 'tiktokUrl', 'instagramUrl',
           'wechatUrl', 'facebookUrl', 'imoUrl', 'messengerUrl',
           'whatsappUrl2', 'telegramUrl2',
           'showSocialLinks', 'showLogo', 'overlayOpacity', 'wallpaperDataUrl',
@@ -148,6 +148,7 @@ service cloud.firestore {
         && data.lockDesc is string && data.lockDesc.size() <= 240
         && data.unlockBtnText is string && data.unlockBtnText.size() <= 60
         && data.bio is string && data.bio.size() <= 300
+        && isValidOptionalString(data, 'noticeBoard', 600)
         && isValidOptionalString(data, 'telegramUrl', 300)
         && isValidOptionalString(data, 'whatsappUrl', 300)
         && isValidOptionalString(data, 'tiktokUrl', 300)
@@ -283,7 +284,7 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'headerTitle', 'lockTitle', 'lockDesc', 'unlockBtnText',
-          'bio', 'telegramUrl', 'whatsappUrl', 'tiktokUrl', 'instagramUrl',
+          'bio', 'noticeBoard', 'telegramUrl', 'whatsappUrl', 'tiktokUrl', 'instagramUrl',
           'wechatUrl', 'facebookUrl', 'imoUrl', 'messengerUrl',
           'whatsappUrl2', 'telegramUrl2',
           'showSocialLinks', 'showLogo', 'overlayOpacity', 'wallpaperDataUrl',

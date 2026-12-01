@@ -830,12 +830,14 @@ export default function App() {
   ) => {
     const docId = sanitizeDocId(entry.id);
     const rawData = entry.dataUrl ?? '';
+    onProgress?.(35);
     if (sourceFile) {
       await saveCachedMediaBlob(docId, sourceFile);
     } else if (rawData) {
       const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
       await saveCachedMediaBlob(docId, blobForCache);
     }
+    onProgress?.(46);
 
     const isLargeBlob = rawData.length > 680000;
     const localEntry: ProfileMediaEntry = {
@@ -861,6 +863,7 @@ export default function App() {
       entry: localEntry,
       updatedAt: Date.now(),
     });
+    onProgress?.(52);
 
     try {
       const saved = await saveProfileMediaDoc({ ...entry, id: docId }, onProgress, {
@@ -878,9 +881,12 @@ export default function App() {
           updatedAt: Date.now(),
         };
       });
+      onProgress?.(100);
     } catch (err) {
       if (isQuotaExceededError(err)) {
-        // Already persisted safely in IndexedDB & outbox queue — complete upload cleanly without blocking user
+        // Already persisted safely in IndexedDB & outbox queue — advance smoothly to 100%
+        onProgress?.(78);
+        await new Promise((r) => window.setTimeout(r, 150));
         onProgress?.(100);
       } else {
         throw err;
@@ -896,12 +902,14 @@ export default function App() {
     const docId = sanitizeDocId(entry.id);
     const rawData = entry.dataUrl ?? '';
     if (options?.newFilePicked) {
+      options.onProgress?.(35);
       if (options.sourceFile) {
         await saveCachedMediaBlob(docId, options.sourceFile);
       } else if (rawData) {
         const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
         await saveCachedMediaBlob(docId, blobForCache);
       }
+      options.onProgress?.(46);
     }
 
     const localEntry: ProfileMediaEntry = {
@@ -928,6 +936,9 @@ export default function App() {
       entry: localEntry,
       updatedAt: Date.now(),
     });
+    if (options?.newFilePicked) {
+      options.onProgress?.(52);
+    }
 
     try {
       const saved = await updateProfileMediaDoc(entry, {
@@ -947,9 +958,18 @@ export default function App() {
           updatedAt: Date.now(),
         };
       });
+      if (options?.newFilePicked) {
+        options.onProgress?.(100);
+      }
     } catch (err) {
       if (isQuotaExceededError(err)) {
-        options?.onProgress?.(100);
+        if (options?.newFilePicked) {
+          options.onProgress?.(78);
+          await new Promise((r) => window.setTimeout(r, 150));
+          options.onProgress?.(100);
+        } else {
+          options?.onProgress?.(100);
+        }
       } else {
         throw err;
       }

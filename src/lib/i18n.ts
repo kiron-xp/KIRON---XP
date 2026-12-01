@@ -296,6 +296,7 @@ export interface Translations {
   mediaNotePlaceholder: string;
   mediaSaveNumberBtn: string;
   mediaUploadingLabel: string;
+  mediaUploadCompleteLabel: string;
   mediaSavedToast: string;
   mediaVideoTooLarge: string;
   mediaEmptyTitle: string;
@@ -627,6 +628,7 @@ const bn: Translations = {
   mediaNotePlaceholder: 'অতিরিক্ত তথ্য লিখুন...',
   mediaSaveNumberBtn: 'নাম্বার সংরক্ষণ করুন',
   mediaUploadingLabel: 'আপলোড হচ্ছে...',
+  mediaUploadCompleteLabel: 'আপলোড সম্পন্ন হয়েছে',
   mediaSavedToast: 'সফলভাবে সংরক্ষিত হয়েছে।',
   mediaVideoTooLarge: 'ফাইল সর্বোচ্চ ১০০ MB এর মধ্যে হতে হবে।',
   mediaEmptyTitle: 'এই বিভাগে এখনো কিছু নেই',
@@ -958,6 +960,7 @@ const en: Translations = {
   mediaNotePlaceholder: 'Optional note...',
   mediaSaveNumberBtn: 'Save Number',
   mediaUploadingLabel: 'Uploading...',
+  mediaUploadCompleteLabel: 'Upload complete',
   mediaSavedToast: 'Saved successfully.',
   mediaVideoTooLarge: 'File size must be 100 MB or less.',
   mediaEmptyTitle: 'No items in this section yet',

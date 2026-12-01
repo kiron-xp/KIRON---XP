@@ -497,11 +497,22 @@ export function compressImageForVault(
   });
 }
 
-export function fileToBase64DataUrl(file: File): Promise<string> {
+export function fileToBase64DataUrl(
+  file: File,
+  onProgress?: (fraction: number) => void
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read file'));
-    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress?.(Math.min(0.95, Math.max(0.05, ev.loaded / ev.total)));
+      }
+    };
+    reader.onload = () => {
+      onProgress?.(1);
+      resolve(String(reader.result ?? ''));
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -546,17 +557,21 @@ async function decodeImageSource(
 export async function optimize4kImageForVault(
   file: File,
   maxDimension = 4096,
-  inlineTargetChars = 680000
+  inlineTargetChars = 680000,
+  onProgress?: (fraction: number) => void
 ): Promise<string> {
+  onProgress?.(0.1);
   // Small images (<= ~505 KB) already fit in a single instant write with 100% untouched bytes
   if (file.size <= 505000) {
-    const raw = await fileToBase64DataUrl(file);
+    const raw = await fileToBase64DataUrl(file, (f) => onProgress?.(0.1 + f * 0.9));
     if (raw.length <= inlineTargetChars) {
       return raw;
     }
   }
 
+  onProgress?.(0.35);
   const decoded = await decodeImageSource(file);
+  onProgress?.(0.6);
   try {
     const renderAtDimension = (limitDim: number, qualities: number[]): string | null => {
       const scale = Math.min(limitDim / decoded.width, limitDim / decoded.height, 1);
@@ -599,14 +614,20 @@ export async function optimize4kImageForVault(
 
     for (const [dim, qs] of candidates) {
       const hit = renderAtDimension(dim, qs);
-      if (hit) return hit;
+      if (hit) {
+        onProgress?.(1);
+        return hit;
+      }
     }
 
     // Last-resort crisp 1440px fallback
     const compact = renderAtDimension(1440, [0.68, 0.56]);
-    if (compact) return compact;
+    if (compact) {
+      onProgress?.(1);
+      return compact;
+    }
 
-    return await fileToBase64DataUrl(file);
+    return await fileToBase64DataUrl(file, (f) => onProgress?.(0.75 + f * 0.25));
   } finally {
     decoded.cleanup();
   }

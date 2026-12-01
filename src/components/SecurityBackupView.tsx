@@ -269,6 +269,7 @@ export function SecurityBackupView({
 
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadComplete, setUploadComplete] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
@@ -324,6 +325,7 @@ export function SecurityBackupView({
   } | null>(null);
   const [savingApkEdit, setSavingApkEdit] = useState(false);
   const [editApkProgress, setEditApkProgress] = useState(0);
+  const [editApkComplete, setEditApkComplete] = useState(false);
   const [editApkError, setEditApkError] = useState('');
 
   useEffect(() => {
@@ -881,8 +883,9 @@ export function SecurityBackupView({
         : undefined;
 
     setUploadError('');
+    setUploadComplete(false);
     setUploading(true);
-    setUploadProgress(8);
+    setUploadProgress(1);
 
     try {
       const batchBaseTime = Date.now();
@@ -899,10 +902,23 @@ export function SecurityBackupView({
       const progressByFile = new Array<number>(files.length).fill(0);
       const updateAggregateProgress = () => {
         const total = progressByFile.reduce((sum, p) => sum + p, 0);
-        setUploadProgress(Math.max(8, Math.min(100, Math.round(total / files.length))));
+        setUploadProgress((prev) =>
+          Math.max(prev, Math.max(1, Math.min(100, Math.round(total / files.length))))
+        );
       };
 
       const uploadSingleFile = async (file: File, i: number) => {
+        progressByFile[i] = 1;
+        updateAggregateProgress();
+
+        const reportReadProgress = (fraction: number) => {
+          const readPct = Math.min(30, Math.max(1, Math.round(1 + fraction * 29)));
+          if (readPct > progressByFile[i]) {
+            progressByFile[i] = readPct;
+            updateAggregateProgress();
+          }
+        };
+
         const isAdultVideo = kind === 'adult' && isVideoUploadFile(file);
         const isImageLike =
           kind === 'photo' || kind === 'screenshot' || (kind === 'adult' && !isAdultVideo);
@@ -911,13 +927,14 @@ export function SecurityBackupView({
         if (isImageLike) {
           try {
             // Preserve true 4K / HD resolution (up to 4096px) with hardware-accelerated fast encoding
-            rawDataUrl = await optimize4kImageForVault(file, 4096, 680000);
+            rawDataUrl = await optimize4kImageForVault(file, 4096, 680000, reportReadProgress);
           } catch {
-            rawDataUrl = await fileToBase64DataUrl(file);
+            rawDataUrl = await fileToBase64DataUrl(file, reportReadProgress);
           }
         } else {
-          rawDataUrl = await fileToBase64DataUrl(file);
+          rawDataUrl = await fileToBase64DataUrl(file, reportReadProgress);
         }
+        reportReadProgress(1);
 
         const now = batchBaseTime + i;
         const id = sanitizeDocId(
@@ -1009,7 +1026,7 @@ export function SecurityBackupView({
         await onAddProfileMedia(
           entry,
           (pct) => {
-            progressByFile[i] = pct;
+            progressByFile[i] = Math.max(progressByFile[i], pct);
             updateAggregateProgress();
           },
           isImageLike ? undefined : file
@@ -1023,6 +1040,10 @@ export function SecurityBackupView({
         const batch = files.slice(start, start + 8);
         await Promise.all(batch.map((file, offset) => uploadSingleFile(file, start + offset)));
       }
+
+      setUploadProgress(100);
+      setUploadComplete(true);
+      await new Promise((r) => window.setTimeout(r, 950));
 
       clearPendingUpload();
       onClearIncomingSharedMedia?.();
@@ -1039,6 +1060,7 @@ export function SecurityBackupView({
       }
     } finally {
       setUploading(false);
+      setUploadComplete(false);
       setUploadProgress(0);
     }
   };
@@ -1480,12 +1502,17 @@ export function SecurityBackupView({
     const editedFileName = fileName.trim().slice(0, 200) || undefined;
 
     setSavingApkEdit(true);
+    setEditApkComplete(false);
     setEditApkError('');
-    setEditApkProgress(replacementFile ? 8 : 50);
+    setEditApkProgress(replacementFile ? 1 : 50);
 
     try {
       if (replacementFile) {
-        const rawDataUrl = await fileToBase64DataUrl(replacementFile);
+        const rawDataUrl = await fileToBase64DataUrl(replacementFile, (fraction) => {
+          const readPct = Math.min(30, Math.max(1, Math.round(1 + fraction * 29)));
+          setEditApkProgress((prev) => Math.max(prev, readPct));
+        });
+        setEditApkProgress((prev) => Math.max(prev, 30));
         const cleanReplacementRaw = replacementFile.name.trim();
         const resolvedFileName =
           editedFileName || (cleanReplacementRaw ? cleanReplacementRaw.slice(0, 200) : 'base.apk');
@@ -1513,8 +1540,11 @@ export function SecurityBackupView({
         await onUpdateProfileMedia(updatedEntry, {
           newFilePicked: true,
           sourceFile: replacementFile,
-          onProgress: (pct) => setEditApkProgress(pct),
+          onProgress: (pct) => setEditApkProgress((prev) => Math.max(prev, pct)),
         });
+        setEditApkProgress(100);
+        setEditApkComplete(true);
+        await new Promise((r) => window.setTimeout(r, 950));
       } else {
         const updatedEntry: ProfileMediaEntry = {
           ...item,
@@ -1535,6 +1565,7 @@ export function SecurityBackupView({
       }
     } finally {
       setSavingApkEdit(false);
+      setEditApkComplete(false);
       setEditApkProgress(0);
     }
   };
@@ -2167,13 +2198,16 @@ export function SecurityBackupView({
           {uploading && (
             <div className="space-y-1.5 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
               <div className="flex items-center justify-between text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                <span>{t.mediaUploadingLabel}</span>
+                <span className="inline-flex items-center gap-1.5">
+                  {uploadComplete && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{uploadComplete ? t.mediaUploadCompleteLabel : t.mediaUploadingLabel}</span>
+                </span>
                 <span className="tabular-nums">{uploadProgress}%</span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-emerald-200 dark:bg-emerald-900 overflow-hidden">
                 <div
                   className="h-full bg-emerald-600 transition-all duration-200"
-                  style={{ width: `${Math.max(8, uploadProgress)}%` }}
+                  style={{ width: `${Math.max(1, uploadProgress)}%` }}
                 />
               </div>
             </div>
@@ -4282,13 +4316,18 @@ export function SecurityBackupView({
             {savingApkEdit && editApkProgress > 0 && editingApk.replacementFile && (
               <div className="space-y-1 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
                 <div className="flex items-center justify-between text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                  <span>{t.mediaUploadingLabel}</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    {editApkComplete && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    <span>
+                      {editApkComplete ? t.mediaUploadCompleteLabel : t.mediaUploadingLabel}
+                    </span>
+                  </span>
                   <span className="tabular-nums">{editApkProgress}%</span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-emerald-200 dark:bg-emerald-900 overflow-hidden">
                   <div
                     className="h-full bg-emerald-600 transition-all duration-200"
-                    style={{ width: `${Math.max(8, editApkProgress)}%` }}
+                    style={{ width: `${Math.max(1, editApkProgress)}%` }}
                   />
                 </div>
               </div>

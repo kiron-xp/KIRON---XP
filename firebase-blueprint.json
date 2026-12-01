@@ -326,6 +326,10 @@
           "type": "string",
           "maxLength": 300
         },
+        "noticeBoard": {
+          "type": "string",
+          "maxLength": 600
+        },
         "telegramUrl": {
           "type": "string",
           "maxLength": 300
