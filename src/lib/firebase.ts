@@ -3,6 +3,7 @@ import { getAuth } from 'firebase/auth';
 import {
   disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -80,6 +81,14 @@ export function pauseFirestoreNetwork(): void {
   if (networkPaused) return;
   networkPaused = true;
   void disableNetwork(db).catch(() => {
+    // ignore
+  });
+}
+
+export function resumeFirestoreNetwork(): void {
+  if (!networkPaused) return;
+  networkPaused = false;
+  void enableNetwork(db).catch(() => {
     // ignore
   });
 }

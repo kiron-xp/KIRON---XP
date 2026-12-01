@@ -57,6 +57,7 @@ import {
 import { isFirestoreWriteQuotaExhausted } from './lib/firestoreQuotaTracker';
 import { getTranslations } from './lib/i18n';
 import {
+  deleteCachedMediaBlob,
   enqueuePendingMediaOp,
   loadCachedProfileMedia,
   loadFastCachedProfileMedia,
@@ -338,14 +339,9 @@ export default function App() {
       void flushPendingMediaOps();
       void flushPendingSiteEntryConfig();
 
-      // Incremental sync: only fetch profileMedia created newer than local cache so reloading uses ~0 read units
-      const maxCachedCreatedAt = reconciled.reduce(
-        (max, item) => Math.max(max, item.createdAt || 0),
-        0
-      );
-
+      // Subscribe to full profileMedia collection (createdAt > 0) so posts, edits, and deletions sync live across App & Website
       unsubscribe = subscribeToSharedVault({
-        profileMediaSinceCreatedAt: maxCachedCreatedAt,
+        profileMediaSinceCreatedAt: 0,
         onAccounts: (accounts, meta) => {
           setVault((prev) => {
             if (meta?.fromCache && accounts.length === 0 && prev.accounts.length > 0) {
@@ -408,13 +404,34 @@ export default function App() {
             if (cancelled) return;
             setVault((prev) => {
               const prevMedia = prev.profileMedia ?? [];
-              if (!options?.isDelta && options?.fromCache && incomingMedia.length === 0 && prevMedia.length > 0) {
+              if (options?.fromCache && incomingMedia.length === 0 && prevMedia.length > 0) {
                 return prev;
               }
+              const prevById = new Map(prevMedia.map((m) => [sanitizeDocId(m.id), m]));
+              const hydratedIncoming = incomingMedia.map((item) => {
+                const existing = prevById.get(sanitizeDocId(item.id));
+                if (!existing) return item;
+                return {
+                  ...item,
+                  dataUrl: item.dataUrl ?? existing.dataUrl,
+                  thumbnailDataUrl: item.thumbnailDataUrl ?? existing.thumbnailDataUrl,
+                };
+              });
               const baseList = options?.isDelta
-                ? mergeProfileMediaEntries(incomingMedia, prevMedia)
-                : mergeProfileMediaEntries(incomingMedia, []);
+                ? mergeProfileMediaEntries(hydratedIncoming, prevMedia)
+                : mergeProfileMediaEntries(hydratedIncoming, []);
               const nextMedia = reconcileWithPendingOps(baseList, currentOps);
+
+              if (!options?.fromCache) {
+                const nextIds = new Set(nextMedia.map((m) => sanitizeDocId(m.id)));
+                for (const oldItem of prevMedia) {
+                  const oldId = sanitizeDocId(oldItem.id);
+                  if (!nextIds.has(oldId)) {
+                    void deleteCachedMediaBlob(oldId);
+                  }
+                }
+              }
+
               void saveCachedProfileMedia(nextMedia);
               return {
                 ...prev,
@@ -430,10 +447,23 @@ export default function App() {
       });
     };
 
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      void flushPendingMediaOps();
+      void flushPendingSiteEntryConfig();
+    };
+
+    window.addEventListener('online', handleResumeSync);
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
+
     void startSync();
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleResumeSync);
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
       unsubscribe?.();
     };
   }, [siteUnlocked, isLocked]);
@@ -1283,14 +1313,14 @@ export default function App() {
             })}
           </nav>
 
-          <div className="ml-auto md:ml-0 flex items-center gap-2 shrink-0">
+          <div className="ml-auto md:ml-0 flex items-center gap-3 shrink-0">
             <PWAInstallButton lang={lang} variant="header" />
             <button
               type="button"
               onClick={() => setSadiyaModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-bold tracking-wide text-rose-700 dark:text-rose-300 transition-colors shrink-0"
+              className="text-base font-bold tracking-tight whitespace-nowrap text-slate-900 dark:text-slate-100 hover:opacity-80 transition-opacity shrink-0"
             >
-              <span>SADIYA</span>
+              SADIYA
             </button>
           </div>
         </header>
@@ -1421,8 +1451,8 @@ export default function App() {
           >
             <div className="px-5 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold text-xs">
-                  S
+                <span className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-100 flex items-center justify-center">
+                  <Megaphone className="w-4 h-4" />
                 </span>
                 <div>
                   <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">

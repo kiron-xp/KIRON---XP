@@ -24,7 +24,13 @@ import {
   SiteEntryConfig,
   VaultData,
 } from '../types';
-import { db, handleFirestoreError, OperationType, pauseFirestoreNetwork } from './firebase';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  pauseFirestoreNetwork,
+  resumeFirestoreNetwork,
+} from './firebase';
 import {
   clearFirestoreDailyQuotaExhausted,
   clearFirestoreWriteQuotaExhausted,
@@ -122,6 +128,7 @@ export function clearFirestoreWriteBlocked(): void {
     // ignore
   }
   clearFirestoreWriteQuotaExhausted();
+  resumeFirestoreNetwork();
 }
 
 async function runFirestoreWrite<T>(
@@ -142,8 +149,7 @@ async function runFirestoreWrite<T>(
         timer = setTimeout(() => {
           const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
           if (isOnline) {
-            markFirestoreWriteBlocked(true);
-            reject(new Error('QUOTA_EXCEEDED'));
+            reject(Object.assign(new Error('Write request timed out'), { code: 'deadline-exceeded' }));
           } else {
             reject(Object.assign(new Error('the client is offline'), { code: 'unavailable' }));
           }
@@ -892,23 +898,30 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
   }
   mediaObjectUrlCache.delete(docId);
   void deleteCachedMediaBlob(docId);
-  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) {
+  if (isFirestoreWriteBlocked()) {
     throw new Error('QUOTA_EXCEEDED');
   }
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
   await runFirestoreWrite(
     async () => {
-      const chunkSnap = await getDocs(
-        query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
-      );
-      recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
-      if (!chunkSnap.empty) {
-        await Promise.all(
-          chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
-        );
-      }
+      // Delete parent doc FIRST so all connected App & Website clients immediately remove it live
       await deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId));
-      return 1 + chunkSnap.size;
+      let deletedChunks = 0;
+      try {
+        const chunkSnap = await getDocs(
+          query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
+        );
+        recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
+        if (!chunkSnap.empty) {
+          await Promise.all(
+            chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
+          );
+          deletedChunks = chunkSnap.size;
+        }
+      } catch {
+        // Parent doc is already removed from live gallery; ignore non-critical orphan chunk cleanup errors
+      }
+      return 1 + deletedChunks;
     },
     OperationType.DELETE,
     path,
