@@ -39,12 +39,19 @@ import {
   deleteEmailDoc,
   deleteNoteDoc,
   deleteProfileMediaDoc,
+  enqueuePendingVaultOp,
   flushPendingMediaOps,
   flushPendingSiteEntryConfig,
+  flushPendingVaultOps,
+  isCloudSyncDeferredError,
   isQuotaExceededError,
   loadCachedSiteEntryConfig,
+  loadPendingVaultOps,
   migrateLocalDataToFirestoreOnce,
+  PendingVaultOp,
+  refreshSharedVaultFromServer,
   refreshSiteEntryConfigFromServer,
+  removePendingVaultOp,
   sanitizeDocId,
   saveProfileMediaDoc,
   saveSiteEntryConfig,
@@ -92,6 +99,8 @@ import {
   Language,
   NoteEntry,
   ProfileMediaEntry,
+  RecoveryCode,
+  SheetEntry,
   SiteEntryConfig,
   ThemeMode,
   VaultData,
@@ -249,6 +258,40 @@ export default function App() {
     return Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
   };
 
+  const reconcileVaultItemsWithOps = <T extends { id: string }>(
+    items: T[],
+    kind: PendingVaultOp['kind'],
+    ops: PendingVaultOp[]
+  ): T[] => {
+    const relevant = ops.filter((op) => op.kind === kind);
+    if (relevant.length === 0) return items;
+    const deletedIds = new Set<string>();
+    const pendingUpserts = new Map<string, T>();
+    for (const op of relevant) {
+      const id = sanitizeDocId(op.id);
+      if (op.op === 'delete') {
+        deletedIds.add(id);
+        pendingUpserts.delete(id);
+      } else {
+        deletedIds.delete(id);
+        pendingUpserts.set(id, op.data as unknown as T);
+      }
+    }
+    const mergedMap = new Map<string, T>();
+    for (const item of items) {
+      const id = sanitizeDocId(item.id);
+      if (!deletedIds.has(id)) {
+        mergedMap.set(id, item);
+      }
+    }
+    for (const [id, entry] of pendingUpserts.entries()) {
+      if (!deletedIds.has(id)) {
+        mergedMap.set(id, entry);
+      }
+    }
+    return Array.from(mergedMap.values());
+  };
+
   useEffect(() => {
     let active = true;
     void Promise.all([loadCachedProfileMedia(), loadPendingMediaOps()]).then(
@@ -280,21 +323,31 @@ export default function App() {
         setFirestoreQuotaExceeded(true);
       }
     );
-    const syncSiteConfig = () => {
+    const syncSiteConfig = (force: boolean = false) => {
       if (document.visibilityState === 'hidden') return;
       void flushPendingSiteEntryConfig().then(() => {
         void refreshSiteEntryConfigFromServer((fresh) => {
           setSiteConfig(fresh);
-        });
+        }, { force });
       });
     };
-    window.addEventListener('online', syncSiteConfig);
-    window.addEventListener('focus', syncSiteConfig);
-    document.addEventListener('visibilitychange', syncSiteConfig);
+    const handleEventSync = () => syncSiteConfig(false);
+    syncSiteConfig(true);
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncSiteConfig(false);
+      }
+    }, 25_000);
+    window.addEventListener('online', handleEventSync);
+    window.addEventListener('focus', handleEventSync);
+    window.addEventListener('pageshow', handleEventSync);
+    document.addEventListener('visibilitychange', handleEventSync);
     return () => {
-      window.removeEventListener('online', syncSiteConfig);
-      window.removeEventListener('focus', syncSiteConfig);
-      document.removeEventListener('visibilitychange', syncSiteConfig);
+      window.clearInterval(pollTimer);
+      window.removeEventListener('online', handleEventSync);
+      window.removeEventListener('focus', handleEventSync);
+      window.removeEventListener('pageshow', handleEventSync);
+      document.removeEventListener('visibilitychange', handleEventSync);
       unsubscribe();
     };
   }, []);
@@ -337,6 +390,117 @@ export default function App() {
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
 
+    const sharedCallbacks = {
+      onAccounts: (accounts: AccountEntry[], meta?: { fromCache?: boolean }) => {
+        const pending = loadPendingVaultOps();
+        setVault((prev) => {
+          if (meta?.fromCache && accounts.length === 0 && prev.accounts.length > 0) {
+            return prev;
+          }
+          const reconciled = reconcileVaultItemsWithOps(dedupeById(accounts), 'account', pending);
+          const next = { ...prev, accounts: reconciled, updatedAt: Date.now() };
+          saveFastVaultSnapshot(next);
+          return next;
+        });
+      },
+      onEmails: (emails: EmailEntry[], meta?: { fromCache?: boolean }) => {
+        const pending = loadPendingVaultOps();
+        setVault((prev) => {
+          if (meta?.fromCache && emails.length === 0 && (prev.emails?.length ?? 0) > 0) {
+            return prev;
+          }
+          const reconciled = reconcileVaultItemsWithOps(dedupeById(emails), 'email', pending);
+          const next = { ...prev, emails: reconciled, updatedAt: Date.now() };
+          saveFastVaultSnapshot(next);
+          return next;
+        });
+      },
+      onNotes: (notes: NoteEntry[], meta?: { fromCache?: boolean }) => {
+        const pending = loadPendingVaultOps();
+        setVault((prev) => {
+          if (meta?.fromCache && notes.length === 0 && (prev.notes?.length ?? 0) > 0) {
+            return prev;
+          }
+          const reconciled = reconcileVaultItemsWithOps(dedupeById(notes), 'note', pending);
+          const next = { ...prev, notes: reconciled, updatedAt: Date.now() };
+          saveFastVaultSnapshot(next);
+          return next;
+        });
+      },
+      onSheets: (sheets: SheetEntry[], meta?: { fromCache?: boolean }) => {
+        setVault((prev) => {
+          if (meta?.fromCache && sheets.length === 0 && (prev.sheets?.length ?? 0) > 0) {
+            return prev;
+          }
+          const next = { ...prev, sheets: dedupeById(sheets), updatedAt: Date.now() };
+          saveFastVaultSnapshot(next);
+          return next;
+        });
+      },
+      onRecoveryCodes: (recoveryCodes: RecoveryCode[], meta?: { fromCache?: boolean }) => {
+        setVault((prev) => {
+          if (meta?.fromCache && recoveryCodes.length === 0 && prev.recoveryCodes.length > 0) {
+            return prev;
+          }
+          const next = {
+            ...prev,
+            recoveryCodes: dedupeById(recoveryCodes),
+            updatedAt: Date.now(),
+          };
+          saveFastVaultSnapshot(next);
+          return next;
+        });
+      },
+      onProfileMedia: (incomingMedia: ProfileMediaEntry[], options?: { fromCache?: boolean; isDelta?: boolean }) => {
+        if (!options?.fromCache) {
+          setFirestoreQuotaExceeded(false);
+        }
+        void loadPendingMediaOps().then((currentOps) => {
+          if (cancelled) return;
+          setVault((prev) => {
+            const prevMedia = prev.profileMedia ?? [];
+            if (options?.fromCache && incomingMedia.length === 0 && prevMedia.length > 0) {
+              return prev;
+            }
+            const prevById = new Map(prevMedia.map((m) => [sanitizeDocId(m.id), m]));
+            const hydratedIncoming = incomingMedia.map((item) => {
+              const existing = prevById.get(sanitizeDocId(item.id));
+              if (!existing) return item;
+              return {
+                ...item,
+                dataUrl: item.dataUrl ?? existing.dataUrl,
+                thumbnailDataUrl: item.thumbnailDataUrl ?? existing.thumbnailDataUrl,
+              };
+            });
+            const baseList = options?.isDelta
+              ? mergeProfileMediaEntries(hydratedIncoming, prevMedia)
+              : mergeProfileMediaEntries(hydratedIncoming, []);
+            const nextMedia = reconcileWithPendingOps(baseList, currentOps);
+
+            if (!options?.fromCache) {
+              const nextIds = new Set(nextMedia.map((m) => sanitizeDocId(m.id)));
+              for (const oldItem of prevMedia) {
+                const oldId = sanitizeDocId(oldItem.id);
+                if (!nextIds.has(oldId)) {
+                  void deleteCachedMediaBlob(oldId);
+                }
+              }
+            }
+
+            void saveCachedProfileMedia(nextMedia);
+            return {
+              ...prev,
+              profileMedia: nextMedia,
+              updatedAt: Date.now(),
+            };
+          });
+        });
+      },
+      onQuotaExceeded: () => {
+        setFirestoreQuotaExceeded(true);
+      },
+    };
+
     const startSync = async () => {
       const [cached, ops] = await Promise.all([loadCachedProfileMedia(), loadPendingMediaOps()]);
       if (cancelled) return;
@@ -353,126 +517,38 @@ export default function App() {
         }));
       }
 
-      // Flush any locally queued uploads/edits/deletes & site config when cloud quota is available
-      void flushPendingMediaOps();
-      void flushPendingSiteEntryConfig();
+      // Flush any locally queued uploads/edits/deletes & site config, then pull fresh state from server
+      await Promise.allSettled([
+        flushPendingSiteEntryConfig(),
+        flushPendingVaultOps(),
+        flushPendingMediaOps(),
+      ]);
+      if (cancelled) return;
 
       // Subscribe to full profileMedia collection (createdAt > 0) so posts, edits, and deletions sync live across App & Website
       unsubscribe = subscribeToSharedVault({
         profileMediaSinceCreatedAt: 0,
-        onAccounts: (accounts, meta) => {
-          setVault((prev) => {
-            if (meta?.fromCache && accounts.length === 0 && prev.accounts.length > 0) {
-              return prev;
-            }
-            const next = { ...prev, accounts: dedupeById(accounts), updatedAt: Date.now() };
-            saveFastVaultSnapshot(next);
-            return next;
-          });
-        },
-        onEmails: (emails, meta) => {
-          setVault((prev) => {
-            if (meta?.fromCache && emails.length === 0 && (prev.emails?.length ?? 0) > 0) {
-              return prev;
-            }
-            const next = { ...prev, emails: dedupeById(emails), updatedAt: Date.now() };
-            saveFastVaultSnapshot(next);
-            return next;
-          });
-        },
-        onNotes: (notes, meta) => {
-          setVault((prev) => {
-            if (meta?.fromCache && notes.length === 0 && (prev.notes?.length ?? 0) > 0) {
-              return prev;
-            }
-            const next = { ...prev, notes: dedupeById(notes), updatedAt: Date.now() };
-            saveFastVaultSnapshot(next);
-            return next;
-          });
-        },
-        onSheets: (sheets, meta) => {
-          setVault((prev) => {
-            if (meta?.fromCache && sheets.length === 0 && (prev.sheets?.length ?? 0) > 0) {
-              return prev;
-            }
-            const next = { ...prev, sheets: dedupeById(sheets), updatedAt: Date.now() };
-            saveFastVaultSnapshot(next);
-            return next;
-          });
-        },
-        onRecoveryCodes: (recoveryCodes, meta) => {
-          setVault((prev) => {
-            if (meta?.fromCache && recoveryCodes.length === 0 && prev.recoveryCodes.length > 0) {
-              return prev;
-            }
-            const next = {
-              ...prev,
-              recoveryCodes: dedupeById(recoveryCodes),
-              updatedAt: Date.now(),
-            };
-            saveFastVaultSnapshot(next);
-            return next;
-          });
-        },
-        onProfileMedia: (incomingMedia, options) => {
-          if (!options?.fromCache) {
-            setFirestoreQuotaExceeded(false);
-          }
-          void loadPendingMediaOps().then((currentOps) => {
-            if (cancelled) return;
-            setVault((prev) => {
-              const prevMedia = prev.profileMedia ?? [];
-              if (options?.fromCache && incomingMedia.length === 0 && prevMedia.length > 0) {
-                return prev;
-              }
-              const prevById = new Map(prevMedia.map((m) => [sanitizeDocId(m.id), m]));
-              const hydratedIncoming = incomingMedia.map((item) => {
-                const existing = prevById.get(sanitizeDocId(item.id));
-                if (!existing) return item;
-                return {
-                  ...item,
-                  dataUrl: item.dataUrl ?? existing.dataUrl,
-                  thumbnailDataUrl: item.thumbnailDataUrl ?? existing.thumbnailDataUrl,
-                };
-              });
-              const baseList = options?.isDelta
-                ? mergeProfileMediaEntries(hydratedIncoming, prevMedia)
-                : mergeProfileMediaEntries(hydratedIncoming, []);
-              const nextMedia = reconcileWithPendingOps(baseList, currentOps);
-
-              if (!options?.fromCache) {
-                const nextIds = new Set(nextMedia.map((m) => sanitizeDocId(m.id)));
-                for (const oldItem of prevMedia) {
-                  const oldId = sanitizeDocId(oldItem.id);
-                  if (!nextIds.has(oldId)) {
-                    void deleteCachedMediaBlob(oldId);
-                  }
-                }
-              }
-
-              void saveCachedProfileMedia(nextMedia);
-              return {
-                ...prev,
-                profileMedia: nextMedia,
-                updatedAt: Date.now(),
-              };
-            });
-          });
-        },
-        onQuotaExceeded: () => {
-          setFirestoreQuotaExceeded(true);
-        },
+        ...sharedCallbacks,
       });
+      void refreshSharedVaultFromServer(sharedCallbacks, { force: true });
     };
 
     const handleResumeSync = () => {
       if (document.visibilityState === 'hidden') return;
-      void flushPendingMediaOps();
-      void flushPendingSiteEntryConfig();
+      void Promise.allSettled([
+        flushPendingSiteEntryConfig(),
+        flushPendingVaultOps(),
+        flushPendingMediaOps(),
+      ]).then(() => {
+        if (cancelled) return;
+        void refreshSiteEntryConfigFromServer((fresh) => setSiteConfig(fresh));
+        void refreshSharedVaultFromServer(sharedCallbacks);
+      });
     };
 
     window.addEventListener('online', handleResumeSync);
     window.addEventListener('focus', handleResumeSync);
+    window.addEventListener('pageshow', handleResumeSync);
     document.addEventListener('visibilitychange', handleResumeSync);
 
     void startSync();
@@ -481,6 +557,7 @@ export default function App() {
       cancelled = true;
       window.removeEventListener('online', handleResumeSync);
       window.removeEventListener('focus', handleResumeSync);
+      window.removeEventListener('pageshow', handleResumeSync);
       document.removeEventListener('visibilitychange', handleResumeSync);
       unsubscribe?.();
     };
@@ -617,7 +694,24 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 2800);
+    }, 3400);
+  };
+
+  const showDeferredSyncToast = (err: unknown) => {
+    if (isQuotaExceededError(err)) {
+      setFirestoreQuotaExceeded(true);
+      showToast(
+        lang === 'bn'
+          ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — এই ডিভাইসে সেভ আছে, কোটা রিসেট হলে সবার কাছে সিঙ্ক হবে।'
+          : 'Daily cloud write quota reached — saved locally and will sync when quota resets.'
+      );
+      return;
+    }
+    showToast(
+      lang === 'bn'
+        ? 'নেটওয়ার্ক ধীর বা অফলাইন — এই ডিভাইসে সেভ আছে, নেট পেলেই সবার কাছে সিঙ্ক হবে।'
+        : 'Network slow or offline — saved locally and will sync live once connected.'
+    );
   };
 
   const toggleLang = () => {
@@ -699,16 +793,26 @@ export default function App() {
     }
 
     await persistVault({ ...current, accounts: nextAccounts });
+    enqueuePendingVaultOp({
+      kind: 'account',
+      op: 'upsert',
+      id: savedEntry.id,
+      data: savedEntry,
+      updatedAt: Date.now(),
+    });
     setEditingAccount(null);
     setActiveTab('vault');
-    showToast(t.accountSavedToast);
     try {
       await upsertAccountDoc(savedEntry);
+      removePendingVaultOp('account', savedEntry.id);
+      setFirestoreQuotaExceeded(false);
+      showToast(t.accountSavedToast);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
+        showToast(t.accountSavedToast);
       }
     }
   };
@@ -717,11 +821,19 @@ export default function App() {
     const current = vaultRef.current;
     const nextAccounts = current.accounts.filter((a) => a.id !== id);
     await persistVault({ ...current, accounts: nextAccounts });
+    enqueuePendingVaultOp({
+      kind: 'account',
+      op: 'delete',
+      id,
+      updatedAt: Date.now(),
+    });
     try {
       await deleteAccountDoc(id);
+      removePendingVaultOp('account', id);
+      setFirestoreQuotaExceeded(false);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
       }
@@ -735,12 +847,20 @@ export default function App() {
     const updatedAcc: AccountEntry = { ...target, counter: target.counter + 1 };
     const nextAccounts = current.accounts.map((a) => (a.id === id ? updatedAcc : a));
     await persistVault({ ...current, accounts: nextAccounts });
+    enqueuePendingVaultOp({
+      kind: 'account',
+      op: 'upsert',
+      id: updatedAcc.id,
+      data: updatedAcc,
+      updatedAt: Date.now(),
+    });
     try {
       await upsertAccountDoc(updatedAcc);
+      removePendingVaultOp('account', updatedAcc.id);
     } catch (err) {
       if (isQuotaExceededError(err)) {
         setFirestoreQuotaExceeded(true);
-      } else {
+      } else if (!isCloudSyncDeferredError(err)) {
         console.error(err);
       }
     }
@@ -760,14 +880,24 @@ export default function App() {
     };
     const currentNotes = current.notes ?? [];
     await persistVault({ ...current, notes: dedupeById([newNote, ...currentNotes]) });
-    showToast(t.noteSavedToast);
+    enqueuePendingVaultOp({
+      kind: 'note',
+      op: 'upsert',
+      id: newNote.id,
+      data: newNote,
+      updatedAt: now,
+    });
     try {
       await upsertNoteDoc(newNote);
+      removePendingVaultOp('note', newNote.id);
+      setFirestoreQuotaExceeded(false);
+      showToast(t.noteSavedToast);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
+        showToast(t.noteSavedToast);
       }
     }
   };
@@ -780,18 +910,28 @@ export default function App() {
     const currentNotes = current.notes ?? [];
     const target = currentNotes.find((n) => n.id === id);
     if (!target) return;
+    const now = Date.now();
     const updatedNote: NoteEntry = {
       ...target,
       ...patch,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     const nextNotes = currentNotes.map((n) => (n.id === id ? updatedNote : n));
     await persistVault({ ...current, notes: nextNotes });
+    enqueuePendingVaultOp({
+      kind: 'note',
+      op: 'upsert',
+      id: updatedNote.id,
+      data: updatedNote,
+      updatedAt: now,
+    });
     try {
       await upsertNoteDoc(updatedNote);
+      removePendingVaultOp('note', updatedNote.id);
+      setFirestoreQuotaExceeded(false);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
       }
@@ -803,11 +943,19 @@ export default function App() {
     const currentNotes = current.notes ?? [];
     const nextNotes = currentNotes.filter((n) => n.id !== id);
     await persistVault({ ...current, notes: nextNotes });
+    enqueuePendingVaultOp({
+      kind: 'note',
+      op: 'delete',
+      id,
+      updatedAt: Date.now(),
+    });
     try {
       await deleteNoteDoc(id);
+      removePendingVaultOp('note', id);
+      setFirestoreQuotaExceeded(false);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
       }
@@ -828,14 +976,24 @@ export default function App() {
     };
     const currentEmails = current.emails ?? [];
     await persistVault({ ...current, emails: dedupeById([newEntry, ...currentEmails]) });
-    showToast(t.emailSavedToast);
+    enqueuePendingVaultOp({
+      kind: 'email',
+      op: 'upsert',
+      id: newEntry.id,
+      data: newEntry,
+      updatedAt: now,
+    });
     try {
       await upsertEmailDoc(newEntry);
+      removePendingVaultOp('email', newEntry.id);
+      setFirestoreQuotaExceeded(false);
+      showToast(t.emailSavedToast);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
+        showToast(t.emailSavedToast);
       }
     }
   };
@@ -848,21 +1006,32 @@ export default function App() {
     const currentEmails = current.emails ?? [];
     const target = currentEmails.find((item) => item.id === id);
     if (!target) return;
+    const now = Date.now();
     const updatedEmail: EmailEntry = {
       ...target,
       ...patch,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     const nextEmails = currentEmails.map((item) => (item.id === id ? updatedEmail : item));
     await persistVault({ ...current, emails: nextEmails });
-    showToast(t.emailSavedToast);
+    enqueuePendingVaultOp({
+      kind: 'email',
+      op: 'upsert',
+      id: updatedEmail.id,
+      data: updatedEmail,
+      updatedAt: now,
+    });
     try {
       await upsertEmailDoc(updatedEmail);
+      removePendingVaultOp('email', updatedEmail.id);
+      setFirestoreQuotaExceeded(false);
+      showToast(t.emailSavedToast);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
+        showToast(t.emailSavedToast);
       }
     }
   };
@@ -872,11 +1041,19 @@ export default function App() {
     const currentEmails = current.emails ?? [];
     const nextEmails = currentEmails.filter((item) => item.id !== id);
     await persistVault({ ...current, emails: nextEmails });
+    enqueuePendingVaultOp({
+      kind: 'email',
+      op: 'delete',
+      id,
+      updatedAt: Date.now(),
+    });
     try {
       await deleteEmailDoc(id);
+      removePendingVaultOp('email', id);
+      setFirestoreQuotaExceeded(false);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
       } else {
         console.error(err);
       }
@@ -930,6 +1107,7 @@ export default function App() {
         skipBlobCache: Boolean(sourceFile || rawData),
       });
       await removePendingMediaOp(docId);
+      setFirestoreQuotaExceeded(false);
       setVault((prev) => {
         const nextMedia = (prev.profileMedia ?? []).map((item) =>
           item.id === docId ? saved : item
@@ -942,17 +1120,17 @@ export default function App() {
         };
       });
       onProgress?.(100);
+      showToast(t.mediaSavedToast);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        // Already persisted safely in IndexedDB & outbox queue — advance smoothly to 100%
+      if (isCloudSyncDeferredError(err)) {
         onProgress?.(78);
         await new Promise((r) => window.setTimeout(r, 150));
         onProgress?.(100);
+        showDeferredSyncToast(err);
       } else {
         throw err;
       }
     }
-    showToast(t.mediaSavedToast);
   };
 
   const handleUpdateProfileMedia = async (
@@ -1007,6 +1185,7 @@ export default function App() {
         skipBlobCache: Boolean(options?.sourceFile || (options?.newFilePicked && rawData)),
       });
       await removePendingMediaOp(docId);
+      setFirestoreQuotaExceeded(false);
       setVault((prev) => {
         const nextMedia = (prev.profileMedia ?? []).map((item) =>
           item.id === saved.id ? saved : item
@@ -1021,8 +1200,9 @@ export default function App() {
       if (options?.newFilePicked) {
         options.onProgress?.(100);
       }
+      showToast(t.mediaSavedToast);
     } catch (err) {
-      if (isQuotaExceededError(err)) {
+      if (isCloudSyncDeferredError(err)) {
         if (options?.newFilePicked) {
           options.onProgress?.(78);
           await new Promise((r) => window.setTimeout(r, 150));
@@ -1030,11 +1210,11 @@ export default function App() {
         } else {
           options?.onProgress?.(100);
         }
+        showDeferredSyncToast(err);
       } else {
         throw err;
       }
     }
-    showToast(t.mediaSavedToast);
   };
 
   const handleDeleteProfileMedia = async (id: string) => {
@@ -1056,8 +1236,11 @@ export default function App() {
     try {
       await deleteProfileMediaDoc(docId);
       await removePendingMediaOp(docId);
+      setFirestoreQuotaExceeded(false);
     } catch (err) {
-      if (!isQuotaExceededError(err)) {
+      if (isCloudSyncDeferredError(err)) {
+        showDeferredSyncToast(err);
+      } else {
         console.error(err);
       }
     }
@@ -1073,21 +1256,28 @@ export default function App() {
     return false;
   };
 
-  const handleSaveSiteConfig = async (next: SiteEntryConfig) => {
+  const handleSaveSiteConfig = async (next: SiteEntryConfig): Promise<boolean> => {
     setSiteConfig(next);
     try {
       const saved = await saveSiteEntryConfig(next);
       setFirestoreQuotaExceeded(false);
       setSiteConfig(saved);
+      return true;
     } catch (err) {
-      if (!isQuotaExceededError(err)) {
-        throw err;
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+        return false;
       }
-      setFirestoreQuotaExceeded(true);
+      if (isCloudSyncDeferredError(err)) {
+        return false;
+      }
+      throw err;
     }
   };
 
-  const handleSaveSiteNoticeOnly = async (nextNotice: string): Promise<boolean> => {
+  const handleSaveSiteNoticeOnly = async (
+    nextNotice: string
+  ): Promise<'synced' | 'quota' | 'offline'> => {
     const optimistic: SiteEntryConfig = {
       ...siteConfig,
       noticeBoard: nextNotice.trim(),
@@ -1098,11 +1288,14 @@ export default function App() {
       const saved = await saveSiteNoticeOnly(siteConfig, nextNotice);
       setFirestoreQuotaExceeded(false);
       setSiteConfig(saved);
-      return true;
+      return 'synced';
     } catch (err) {
       if (isQuotaExceededError(err)) {
         setFirestoreQuotaExceeded(true);
-        return false;
+        return 'quota';
+      }
+      if (isCloudSyncDeferredError(err)) {
+        return 'offline';
       }
       throw err;
     }
@@ -1550,15 +1743,19 @@ export default function App() {
                         setSavingSadiyaNotice(true);
                         setSadiyaNoticeDraft('');
                         try {
-                          const synced = await handleSaveSiteNoticeOnly('');
+                          const status = await handleSaveSiteNoticeOnly('');
                           showToast(
-                            synced
+                            status === 'synced'
                               ? lang === 'bn'
                                 ? 'নোটিস লাইভ থেকে মুছে ফেলা হয়েছে।'
                                 : 'Notice deleted live for all users.'
+                              : status === 'quota'
+                              ? lang === 'bn'
+                                ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — শুধু এই ডিভাইস থেকে মুছেছে।'
+                                : 'Cloud quota reached — deleted locally only.'
                               : lang === 'bn'
-                              ? 'ক্লাউড কোটা শেষ — শুধু এই ডিভাইস থেকে মুছেছে।'
-                              : 'Cloud quota reached — deleted locally only.'
+                              ? 'নেটওয়ার্ক ধীর বা অফলাইন — নেট পেলেই সবার থেকে মুছে যাবে।'
+                              : 'Offline/slow network — queued to delete live once online.'
                           );
                         } catch {
                           showToast(
@@ -1585,15 +1782,19 @@ export default function App() {
                     onClick={async () => {
                       setSavingSadiyaNotice(true);
                       try {
-                        const synced = await handleSaveSiteNoticeOnly(sadiyaNoticeDraft);
+                        const status = await handleSaveSiteNoticeOnly(sadiyaNoticeDraft);
                         showToast(
-                          synced
+                          status === 'synced'
                             ? lang === 'bn'
                               ? 'নোটিস লাইভে সেভ হয়েছে — সবাই এখন দেখতে পাবে।'
                               : 'Notice saved live for all users.'
+                            : status === 'quota'
+                            ? lang === 'bn'
+                              ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — শুধু এই ডিভাইসে সেভ হয়েছে।'
+                              : 'Daily cloud write quota reached — saved locally only.'
                             : lang === 'bn'
-                            ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — শুধু এই ডিভাইসে সেভ হয়েছে।'
-                            : 'Daily cloud write quota reached — saved locally only.'
+                            ? 'নেটওয়ার্ক ধীর বা অফলাইন — এই ডিভাইসে সেভ আছে, নেট পেলেই সবার কাছে যাবে।'
+                            : 'Offline/slow network — saved locally and will sync live once online.'
                         );
                         setSadiyaModalOpen(false);
                       } catch {

@@ -36,7 +36,7 @@ const OVERLAY_STEPS = [0, 10, 20, 25, 30, 40, 50, 60, 70, 80];
 interface SiteSettingsViewProps {
   lang: Language;
   config: SiteEntryConfig;
-  onSaveConfig: (next: SiteEntryConfig) => Promise<void>;
+  onSaveConfig: (next: SiteEntryConfig) => Promise<boolean>;
 }
 
 export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsViewProps) {
@@ -150,11 +150,15 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
     setSettingsMsg(null);
     setSavingSettings(true);
     try {
-      await onSaveConfig(buildDraftConfig());
+      const synced = await onSaveConfig(buildDraftConfig());
       setSettingsMsg(
-        isBn
-          ? 'প্রবেশ পেজের সব পরিবর্তন সফলভাবে সংরক্ষিত ও লাইভ হয়েছে।'
-          : 'All entry page changes saved and published live.'
+        synced
+          ? isBn
+            ? 'প্রবেশ পেজের সব পরিবর্তন সফলভাবে সংরক্ষিত ও সবার জন্য লাইভ হয়েছে।'
+            : 'All entry page changes saved and published live.'
+          : isBn
+          ? 'ক্লাউড কোটা বা নেটওয়ার্কের কারণে শুধু এই ডিভাইসে সেভ হয়েছে — কোটা/নেট থাকলে সবার কাছে যাবে।'
+          : 'Saved locally only (cloud quota or network pending) — will sync automatically.'
       );
     } catch {
       setSettingsErr(
@@ -198,15 +202,19 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
 
       const nextHash = await sha256Hex(cleanNew);
       localStorage.setItem('kiron_site_pass_hash_v2', nextHash);
-      await onSaveConfig(buildDraftConfig(nextHash));
+      const synced = await onSaveConfig(buildDraftConfig(nextHash));
 
       setCurrentPass('');
       setNewPass('');
       setConfirmPass('');
       setPassMsg(
-        isBn
-          ? 'প্রবেশ পাসওয়ার্ড সফলভাবে পরিবর্তন ও লাইভ হয়েছে।'
-          : 'Entry password updated and synced live.'
+        synced
+          ? isBn
+            ? 'প্রবেশ পাসওয়ার্ড সফলভাবে পরিবর্তন ও লাইভ হয়েছে।'
+            : 'Entry password updated and synced live.'
+          : isBn
+          ? 'পাসওয়ার্ড এই ডিভাইসে সেভ হয়েছে — নেট/কোটা সচল হলে সবার কাছে সিঙ্ক হবে।'
+          : 'Entry password saved locally — will sync live when cloud is available.'
       );
     } catch {
       setPassErr(isBn ? 'পাসওয়ার্ড পরিবর্তন করা যায়নি।' : 'Could not update entry password.');
@@ -248,7 +256,7 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
 
       const nextHash = await sha256Hex(cleanNew);
       saveLocalSexPassHash(nextHash);
-      await onSaveConfig({
+      const synced = await onSaveConfig({
         ...buildDraftConfig(),
         sexPasswordHash: nextHash,
         updatedAt: Date.now(),
@@ -258,9 +266,13 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
       setSexNewPass('');
       setSexConfirmPass('');
       setSexPassMsg(
-        isBn
-          ? 'SEX সেকশনের পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।'
-          : 'SEX section password updated and synced.'
+        synced
+          ? isBn
+            ? 'SEX সেকশনের পাসওয়ার্ড সফলভাবে পরিবর্তন ও লাইভ হয়েছে।'
+            : 'SEX section password updated and synced live.'
+          : isBn
+          ? 'SEX পাসওয়ার্ড এই ডিভাইসে সেভ হয়েছে — নেট/কোটা সচল হলে সিঙ্ক হবে।'
+          : 'SEX password saved locally — will sync when cloud is available.'
       );
     } catch {
       setSexPassErr(

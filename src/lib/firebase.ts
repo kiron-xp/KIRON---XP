@@ -1,7 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
-  disableNetwork,
   doc,
   enableNetwork,
   getDocFromServer,
@@ -78,19 +77,18 @@ export const auth = getAuth(app);
 let networkPaused = false;
 
 export function pauseFirestoreNetwork(): void {
-  if (networkPaused) return;
-  networkPaused = true;
-  void disableNetwork(db).catch(() => {
-    // ignore
-  });
+  // Never disable Firestore network globally so live onSnapshot read listeners
+  // continue receiving Notice Board and vault updates across devices.
 }
 
-export function resumeFirestoreNetwork(): void {
+export async function resumeFirestoreNetwork(): Promise<void> {
   if (!networkPaused) return;
   networkPaused = false;
-  void enableNetwork(db).catch(() => {
+  try {
+    await enableNetwork(db);
+  } catch {
     // ignore
-  });
+  }
 }
 
 export enum OperationType {

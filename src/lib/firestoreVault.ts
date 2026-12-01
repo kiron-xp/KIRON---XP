@@ -5,6 +5,7 @@ import {
   doc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   orderBy,
   query,
@@ -129,14 +130,14 @@ export function clearFirestoreWriteBlocked(): void {
     // ignore
   }
   clearFirestoreWriteQuotaExhausted();
-  resumeFirestoreNetwork();
+  void resumeFirestoreNetwork();
 }
 
 async function runFirestoreWrite<T>(
   writeOp: () => Promise<T>,
   operationType: OperationType,
   path: string,
-  timeoutMs: number = 4500,
+  timeoutMs: number = 10000,
   writeUnits: number | ((result: T) => number) = 1,
   bypassBlockedCheck: boolean = false
 ): Promise<T> {
@@ -144,7 +145,7 @@ async function runFirestoreWrite<T>(
     throw new Error('QUOTA_EXCEEDED');
   }
   if (bypassBlockedCheck) {
-    resumeFirestoreNetwork();
+    await resumeFirestoreNetwork();
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -168,9 +169,12 @@ async function runFirestoreWrite<T>(
     return result;
   } catch (error) {
     if (timer !== undefined) clearTimeout(timer);
-    if (isQuotaExceededError(error)) {
-      markFirestoreWriteBlocked(isHardQuotaError(error));
+    if (isHardQuotaError(error) || (error instanceof Error && error.message === 'QUOTA_EXCEEDED')) {
+      markFirestoreWriteBlocked(true);
       throw new Error('QUOTA_EXCEEDED');
+    }
+    if (isNetworkSyncError(error)) {
+      throw new Error('NETWORK_SYNC_FAILED');
     }
     handleFirestoreError(error, operationType, path);
   }
@@ -750,7 +754,7 @@ export async function saveProfileMediaDoc(
         () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload),
         OperationType.WRITE,
         path,
-        15000,
+        30000,
         estimateDocWriteUnits(payload),
         bypassBlockedCheck
       );
@@ -769,13 +773,13 @@ export async function saveProfileMediaDoc(
       () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload),
       OperationType.WRITE,
       path,
-      15000,
+      30000,
       estimateDocWriteUnits(parentPayload),
       bypassBlockedCheck
     );
     onProgress?.(62);
 
-    const CHUNK_BATCH = 8;
+    const CHUNK_BATCH = 4;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
       const batchEnd = Math.min(totalChunks, start + CHUNK_BATCH);
       const chunkDocs: Array<{ chunkId: string; payload: Record<string, unknown> }> = [];
@@ -802,7 +806,7 @@ export async function saveProfileMediaDoc(
         },
         OperationType.WRITE,
         `${path}/chunks`,
-        25000,
+        60000,
         batchWriteUnits,
         bypassBlockedCheck
       );
@@ -812,12 +816,20 @@ export async function saveProfileMediaDoc(
     onProgress?.(100);
     return { ...entry, id: docId, chunkCount: totalChunks, dataUrl: undefined };
   } catch (error) {
-    if (error instanceof Error && (error.message === 'VIDEO_TOO_LARGE' || error.message === 'QUOTA_EXCEEDED')) {
+    if (
+      error instanceof Error &&
+      (error.message === 'VIDEO_TOO_LARGE' ||
+        error.message === 'QUOTA_EXCEEDED' ||
+        error.message === 'NETWORK_SYNC_FAILED')
+    ) {
       throw error;
     }
-    if (isQuotaExceededError(error)) {
-      markFirestoreWriteBlocked(isHardQuotaError(error));
+    if (isHardQuotaError(error)) {
+      markFirestoreWriteBlocked(true);
       throw new Error('QUOTA_EXCEEDED');
+    }
+    if (isNetworkSyncError(error)) {
+      throw new Error('NETWORK_SYNC_FAILED');
     }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -893,9 +905,12 @@ export async function loadProfileMediaObjectUrl(
         .map((c) => c.data);
       fullDataUrl = parts.join('');
     } catch (error) {
-      if (isQuotaExceededError(error)) {
-        markFirestoreQuotaCooldown(isHardQuotaError(error));
+      if (isHardQuotaError(error)) {
+        markFirestoreQuotaCooldown(true);
         throw new Error('QUOTA_EXCEEDED');
+      }
+      if (isNetworkSyncError(error)) {
+        throw new Error('NETWORK_SYNC_FAILED');
       }
       handleFirestoreError(error, OperationType.LIST, `${PROFILE_MEDIA_PATH}/${docId}/chunks`);
     }
@@ -1036,10 +1051,28 @@ export async function updateProfileMediaDoc(
   };
 
   await runFirestoreWrite(
-    () => updateDoc(doc(db, PROFILE_MEDIA_PATH, docId), patch),
+    async () => {
+      try {
+        await updateDoc(doc(db, PROFILE_MEDIA_PATH, docId), patch);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : '';
+        if (code === 'not-found') {
+          await saveProfileMediaDoc(
+            { ...updatedEntry, id: docId, updatedAt: now },
+            options?.onProgress,
+            { skipBlobCache: options?.skipBlobCache, isBackgroundSync: options?.isBackgroundSync }
+          );
+          return;
+        }
+        throw err;
+      }
+    },
     OperationType.WRITE,
     path,
-    12000,
+    20000,
     estimateDocWriteUnits(patch),
     bypassBlockedCheck
   );
@@ -1138,7 +1171,7 @@ export function isHardQuotaError(error: unknown): boolean {
   );
 }
 
-export function isQuotaExceededError(error: unknown): boolean {
+export function isNetworkSyncError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? '');
   const lower = msg.toLowerCase();
   const code =
@@ -1146,12 +1179,112 @@ export function isQuotaExceededError(error: unknown): boolean {
       ? String((error as { code?: unknown }).code ?? '')
       : '';
   return (
-    msg === 'QUOTA_EXCEEDED' ||
-    isHardQuotaError(error) ||
+    msg === 'NETWORK_SYNC_FAILED' ||
     code === 'unavailable' ||
     code === 'deadline-exceeded' ||
-    lower.includes('client is offline')
+    code === 'aborted' ||
+    lower.includes('client is offline') ||
+    lower.includes('timed out') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('network')
   );
+}
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return msg === 'QUOTA_EXCEEDED' || isHardQuotaError(error);
+}
+
+export function isCloudSyncDeferredError(error: unknown): boolean {
+  return isQuotaExceededError(error) || isNetworkSyncError(error);
+}
+
+export type PendingVaultOp =
+  | { kind: 'account'; op: 'upsert'; id: string; data: AccountEntry; updatedAt: number }
+  | { kind: 'account'; op: 'delete'; id: string; updatedAt: number }
+  | { kind: 'email'; op: 'upsert'; id: string; data: EmailEntry; updatedAt: number }
+  | { kind: 'email'; op: 'delete'; id: string; updatedAt: number }
+  | { kind: 'note'; op: 'upsert'; id: string; data: NoteEntry; updatedAt: number }
+  | { kind: 'note'; op: 'delete'; id: string; updatedAt: number };
+
+const PENDING_VAULT_OPS_KEY = 'kiron_pending_vault_ops_v1';
+
+export function loadPendingVaultOps(): PendingVaultOp[] {
+  try {
+    const raw = localStorage.getItem(PENDING_VAULT_OPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingVaultOp[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingVaultOps(ops: PendingVaultOp[]): void {
+  try {
+    if (ops.length === 0) {
+      localStorage.removeItem(PENDING_VAULT_OPS_KEY);
+    } else {
+      localStorage.setItem(PENDING_VAULT_OPS_KEY, JSON.stringify(ops));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function enqueuePendingVaultOp(nextOp: PendingVaultOp): void {
+  const docId = sanitizeDocId(nextOp.id);
+  const current = loadPendingVaultOps().filter(
+    (item) => !(item.kind === nextOp.kind && sanitizeDocId(item.id) === docId)
+  );
+  current.push({ ...nextOp, id: docId });
+  savePendingVaultOps(current);
+}
+
+export function removePendingVaultOp(kind: PendingVaultOp['kind'], id: string): void {
+  const docId = sanitizeDocId(id);
+  const current = loadPendingVaultOps().filter(
+    (item) => !(item.kind === kind && sanitizeDocId(item.id) === docId)
+  );
+  savePendingVaultOps(current);
+}
+
+let flushingVaultOps = false;
+export async function flushPendingVaultOps(): Promise<void> {
+  if (flushingVaultOps) return;
+  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
+  const ops = loadPendingVaultOps();
+  if (ops.length === 0) return;
+
+  flushingVaultOps = true;
+  try {
+    for (const op of ops) {
+      if (isFirestoreWriteBlocked()) break;
+      try {
+        if (op.kind === 'account') {
+          if (op.op === 'delete') await deleteAccountDoc(op.id);
+          else await upsertAccountDoc(op.data);
+        } else if (op.kind === 'email') {
+          if (op.op === 'delete') await deleteEmailDoc(op.id);
+          else await upsertEmailDoc(op.data);
+        } else if (op.kind === 'note') {
+          if (op.op === 'delete') await deleteNoteDoc(op.id);
+          else await upsertNoteDoc(op.data);
+        }
+        removePendingVaultOp(op.kind, op.id);
+      } catch (err) {
+        if (isCloudSyncDeferredError(err)) {
+          if (isQuotaExceededError(err)) {
+            markFirestoreWriteBlocked(true);
+          }
+          break;
+        }
+        removePendingVaultOp(op.kind, op.id);
+      }
+    }
+  } finally {
+    flushingVaultOps = false;
+  }
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -1194,9 +1327,11 @@ export async function flushPendingMediaOps(): Promise<void> {
         await removePendingMediaOp(op.id);
       }
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        markFirestoreWriteBlocked(isHardQuotaError(err));
-        // Still over quota today; leave remaining ops safely in IndexedDB outbox for next open
+      if (isCloudSyncDeferredError(err)) {
+        if (isQuotaExceededError(err)) {
+          markFirestoreWriteBlocked(true);
+        }
+        // Still offline, slow, or over quota; leave remaining ops safely in IndexedDB outbox
         break;
       }
       // Remove permanently invalid op so queue never gets wedged
@@ -1234,10 +1369,14 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   };
 
   const handleListenerError = (error: unknown, path: string) => {
-    if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown(isHardQuotaError(error));
+    if (isHardQuotaError(error)) {
+      markFirestoreQuotaCooldown(true);
       console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached data.`);
       callbacks.onQuotaExceeded?.();
+      return;
+    }
+    if (isNetworkSyncError(error)) {
+      console.warn(`Transient network interruption while listening to ${path}. Waiting to reconnect.`);
       return;
     }
     handleFirestoreError(error, OperationType.LIST, path);
@@ -1515,7 +1654,7 @@ export async function saveSiteNoticeOnly(
     },
     OperationType.WRITE,
     path,
-    8000,
+    12000,
     1,
     true
   );
@@ -1549,12 +1688,18 @@ export async function flushPendingSiteEntryConfig(): Promise<void> {
   }
 }
 
+let lastSiteConfigServerRefreshAt = 0;
 export async function refreshSiteEntryConfigFromServer(
-  onConfig: (config: SiteEntryConfig) => void
+  onConfig: (config: SiteEntryConfig) => void,
+  options?: { force?: boolean }
 ): Promise<void> {
   if (isFirestoreQuotaCooldownActive()) return;
   if (getPendingSiteConfigTimestamp() > 0) return;
+  const now = Date.now();
+  if (!options?.force && now - lastSiteConfigServerRefreshAt < 3000) return;
+  lastSiteConfigServerRefreshAt = now;
   try {
+    await resumeFirestoreNetwork();
     const snapshot = await getDocFromServer(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID));
     if (!snapshot.exists()) return;
     const raw = snapshot.data() as Partial<SiteEntryConfig>;
@@ -1570,6 +1715,83 @@ export async function refreshSiteEntryConfigFromServer(
     onConfig(next);
   } catch {
     // Ignore transient offline/cooldown errors on background refresh
+  }
+}
+
+let lastSharedVaultServerRefreshAt = 0;
+export async function refreshSharedVaultFromServer(
+  callbacks: Pick<SharedVaultCallbacks, 'onAccounts' | 'onEmails' | 'onNotes' | 'onProfileMedia' | 'onQuotaExceeded'>,
+  options?: { force?: boolean }
+): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
+  const now = Date.now();
+  if (!options?.force && now - lastSharedVaultServerRefreshAt < 4000) return;
+  lastSharedVaultServerRefreshAt = now;
+
+  try {
+    await resumeFirestoreNetwork();
+    const [accRes, emailRes, noteRes, mediaRes] = await Promise.allSettled([
+      getDocsFromServer(
+        query(collection(db, ACCOUNTS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc'))
+      ),
+      getDocsFromServer(
+        query(collection(db, EMAILS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc'))
+      ),
+      getDocsFromServer(
+        query(collection(db, NOTES_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc'))
+      ),
+      getDocsFromServer(
+        query(collection(db, PROFILE_MEDIA_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc'))
+      ),
+    ]);
+
+    const recordSnapReads = (docs: Array<{ data: () => unknown }>) => {
+      if (docs.length === 0) return;
+      const units = docs.reduce((sum, d) => sum + estimateDocReadUnits(d.data()), 0);
+      recordFirestoreReadUnits(units);
+    };
+
+    if (accRes.status === 'fulfilled') {
+      recordSnapReads(accRes.value.docs);
+      const list = accRes.value.docs.map((d) => {
+        const data = d.data() as AccountEntry;
+        return data.accountName?.trim().toLowerCase() === 'user'
+          ? { ...data, accountName: '' }
+          : data;
+      });
+      callbacks.onAccounts(list, { fromCache: false });
+    }
+    if (emailRes.status === 'fulfilled') {
+      recordSnapReads(emailRes.value.docs);
+      callbacks.onEmails(
+        emailRes.value.docs.map((d) => d.data() as EmailEntry),
+        { fromCache: false }
+      );
+    }
+    if (noteRes.status === 'fulfilled') {
+      recordSnapReads(noteRes.value.docs);
+      callbacks.onNotes(
+        noteRes.value.docs.map((d) => d.data() as NoteEntry),
+        { fromCache: false }
+      );
+    }
+    if (mediaRes.status === 'fulfilled' && callbacks.onProfileMedia) {
+      recordSnapReads(mediaRes.value.docs);
+      callbacks.onProfileMedia(
+        mediaRes.value.docs.map((d) => d.data() as ProfileMediaEntry),
+        { fromCache: false, isDelta: false }
+      );
+    }
+
+    for (const res of [accRes, emailRes, noteRes, mediaRes]) {
+      if (res.status === 'rejected' && isHardQuotaError(res.reason)) {
+        markFirestoreQuotaCooldown(true);
+        callbacks.onQuotaExceeded?.();
+        break;
+      }
+    }
+  } catch {
+    // Ignore transient refresh failures
   }
 }
 
@@ -1616,10 +1838,14 @@ export function subscribeToSiteEntryConfig(
     },
     (error) => {
       const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
-      if (isQuotaExceededError(error)) {
-        markFirestoreQuotaCooldown(isHardQuotaError(error));
+      if (isHardQuotaError(error)) {
+        markFirestoreQuotaCooldown(true);
         console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached site config.`);
         onQuotaExceeded?.();
+        return;
+      }
+      if (isNetworkSyncError(error)) {
+        console.warn(`Transient network interruption while listening to ${path}. Using cached site config.`);
         return;
       }
       handleFirestoreError(error, OperationType.GET, path);
