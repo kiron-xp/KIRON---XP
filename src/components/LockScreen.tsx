@@ -457,7 +457,7 @@ export function LockScreen({
             >
               <div className="flex items-center justify-center gap-2 pb-2 mb-2.5 border-b border-white/15">
                 <Megaphone className="w-4 h-4 text-amber-300 shrink-0" />
-                <h2 className="text-sm font-bold tracking-wide text-amber-300 text-center">
+                <h2 className="text-sm font-bold text-amber-300 text-center">
                   {lang === 'bn' ? 'নোটস বোর্ড' : 'Notice Board'}
                 </h2>
               </div>

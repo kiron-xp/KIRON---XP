@@ -1353,7 +1353,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="ml-auto md:ml-0 flex items-center gap-3 shrink-0">
+          <div className="ml-auto md:ml-0 mr-3 sm:mr-5 flex items-center gap-3 shrink-0">
             <PWAInstallButton lang={lang} variant="header" />
             <button
               type="button"
@@ -1539,7 +1539,7 @@ export default function App() {
                       ? 'এখানে লাইন বাই লাইন নোটিস লিখুন... আপনি না মুছা পর্যন্ত স্থায়ী থাকবে।'
                       : 'Write a notice line by line here... stays permanently until deleted.'
                   }
-                  className="w-full px-3 py-2 text-sm text-left whitespace-pre-wrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                  className="w-full px-3 py-2 text-[15px] leading-relaxed text-left whitespace-pre-wrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                 />
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   {(sadiyaNoticeDraft.trim().length > 0 || (siteConfig.noticeBoard?.trim().length ?? 0) > 0) ? (

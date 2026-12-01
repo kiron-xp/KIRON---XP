@@ -304,13 +304,13 @@ export function NotesDiaryView({
           </div>
 
           {note.title && (
-            <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 break-words leading-snug">
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
               {note.title}
             </p>
           )}
 
           {note.content && (
-            <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed max-h-52 overflow-hidden">
+            <p className="text-sm sm:text-[15px] text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed max-h-52 overflow-hidden">
               {note.content}
             </p>
           )}
@@ -425,7 +425,7 @@ export function NotesDiaryView({
                 }
               }}
               placeholder={t.noteBodyPlaceholder}
-              className="w-full bg-transparent text-sm text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-y leading-relaxed"
+              className="w-full bg-transparent text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-y leading-relaxed"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
@@ -489,7 +489,7 @@ export function NotesDiaryView({
         <div className="space-y-6">
           {pinnedNotes.length > 0 && (
             <div className="space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
+              <div className="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 px-0.5">
                 {t.notePinnedHeading}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 items-start">
@@ -501,7 +501,7 @@ export function NotesDiaryView({
           {otherNotes.length > 0 && (
             <div className="space-y-3">
               {pinnedNotes.length > 0 && (
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
+                <div className="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 px-0.5">
                   {t.noteOthersHeading}
                 </div>
               )}
@@ -560,7 +560,7 @@ export function NotesDiaryView({
               value={editContent}
               onChange={(e) => setEditContent(e.target.value)}
               placeholder={t.noteBodyPlaceholder}
-              className="w-full bg-transparent text-sm text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-y leading-relaxed"
+              className="w-full bg-transparent text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-y leading-relaxed"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
