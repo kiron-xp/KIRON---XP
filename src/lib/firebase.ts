@@ -7,6 +7,7 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  setLogLevel,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -14,6 +15,10 @@ import {
   markFirestoreWriteQuotaExhausted,
   recordFirestoreReadUnits,
 } from './firestoreQuotaTracker';
+
+// Suppress internal Firestore backoff/resource-exhausted console spam;
+// app-level try/catch and onSnapshot handlers still handle all errors via handleFirestoreError.
+setLogLevel('silent');
 
 const app = initializeApp(firebaseConfig);
 

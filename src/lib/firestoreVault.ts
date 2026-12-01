@@ -126,7 +126,7 @@ async function runFirestoreWrite<T>(
   writeOp: () => Promise<T>,
   operationType: OperationType,
   path: string,
-  timeoutMs: number = 12000
+  timeoutMs: number = 4500
 ): Promise<T> {
   if (isFirestoreWriteBlocked()) {
     throw new Error('QUOTA_EXCEEDED');
@@ -1002,35 +1002,36 @@ export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Pr
     const noteIds = new Set(existingNotes.docs.map((d) => d.id));
     const sheetIds = new Set(existingSheets.docs.map((d) => d.id));
 
-    const uploads: Promise<void>[] = [];
+    const uploads: Array<() => Promise<void>> = [];
 
     for (const acc of localVault.accounts) {
       const id = sanitizeDocId(acc.id);
       if (!accIds.has(id)) {
-        uploads.push(upsertAccountDoc({ ...acc, id }));
+        uploads.push(() => upsertAccountDoc({ ...acc, id }));
       }
     }
     for (const em of localVault.emails ?? []) {
       const id = sanitizeDocId(em.id);
       if (!emailIds.has(id)) {
-        uploads.push(upsertEmailDoc({ ...em, id }));
+        uploads.push(() => upsertEmailDoc({ ...em, id }));
       }
     }
     for (const nt of localVault.notes ?? []) {
       const id = sanitizeDocId(nt.id);
       if (!noteIds.has(id)) {
-        uploads.push(upsertNoteDoc({ ...nt, id }));
+        uploads.push(() => upsertNoteDoc({ ...nt, id }));
       }
     }
     for (const sh of localVault.sheets ?? []) {
       const id = sanitizeDocId(sh.id);
       if (!sheetIds.has(id)) {
-        uploads.push(upsertSheetDoc({ ...sh, id }));
+        uploads.push(() => upsertSheetDoc({ ...sh, id }));
       }
     }
 
-    if (uploads.length > 0) {
-      await Promise.all(uploads);
+    for (const uploadFn of uploads) {
+      if (isFirestoreWriteBlocked()) break;
+      await uploadFn();
     }
 
     localStorage.setItem(MIGRATION_FLAG_KEY, '1');
