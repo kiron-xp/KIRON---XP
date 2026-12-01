@@ -548,8 +548,8 @@ export async function optimize4kImageForVault(
   maxDimension = 4096,
   inlineTargetChars = 680000
 ): Promise<string> {
-  // Small images (<= ~500 KB) already fit in a single instant write with 100% untouched bytes
-  if (file.size <= 500000) {
+  // Small images (<= ~505 KB) already fit in a single instant write with 100% untouched bytes
+  if (file.size <= 505000) {
     const raw = await fileToBase64DataUrl(file);
     if (raw.length <= inlineTargetChars) {
       return raw;
@@ -584,19 +584,26 @@ export async function optimize4kImageForVault(
       return null;
     };
 
-    // Prefer true 4K if it fits in 1 doc; otherwise fall back smoothly to 2.5K / Full HD so photos don't multiply Firestore chunks
-    const candidates: Array<[number, number[]]> = [
-      [maxDimension, [0.9, 0.82, 0.74]],
-      [Math.min(maxDimension, 2560), [0.84, 0.74]],
-      [Math.min(maxDimension, 1920), [0.8, 0.72, 0.64]],
-    ];
+    // Jump directly to realistic HD/4K dimension based on input size to minimize encoding latency
+    const candidates: Array<[number, number[]]> =
+      file.size > 1800000
+        ? [
+            [Math.min(maxDimension, 2560), [0.82, 0.7]],
+            [Math.min(maxDimension, 1920), [0.74, 0.64]],
+          ]
+        : [
+            [maxDimension, [0.86, 0.75]],
+            [Math.min(maxDimension, 2560), [0.76]],
+            [Math.min(maxDimension, 1920), [0.7]],
+          ];
+
     for (const [dim, qs] of candidates) {
       const hit = renderAtDimension(dim, qs);
       if (hit) return hit;
     }
 
     // Last-resort crisp 1440px fallback
-    const compact = renderAtDimension(1440, [0.75, 0.65, 0.55]);
+    const compact = renderAtDimension(1440, [0.68, 0.56]);
     if (compact) return compact;
 
     return await fileToBase64DataUrl(file);

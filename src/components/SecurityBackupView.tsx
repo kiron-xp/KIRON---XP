@@ -60,11 +60,12 @@ interface SecurityBackupViewProps {
   onClearIncomingSharedMedia?: () => void;
   onAddProfileMedia: (
     entry: ProfileMediaEntry,
-    onProgress?: (pct: number) => void
+    onProgress?: (pct: number) => void,
+    sourceFile?: File
   ) => Promise<void>;
   onUpdateProfileMedia?: (
     entry: ProfileMediaEntry,
-    options?: { newFilePicked?: boolean; onProgress?: (pct: number) => void }
+    options?: { newFilePicked?: boolean; sourceFile?: File; onProgress?: (pct: number) => void }
   ) => Promise<void>;
   onDeleteProfileMedia: (id: string) => Promise<void>;
 }
@@ -1005,17 +1006,21 @@ export function SecurityBackupView({
           setMediaUrls((prev) => ({ ...prev, [id]: objUrl }));
         }
 
-        await onAddProfileMedia(entry, (pct) => {
-          progressByFile[i] = pct;
-          updateAggregateProgress();
-        });
+        await onAddProfileMedia(
+          entry,
+          (pct) => {
+            progressByFile[i] = pct;
+            updateAggregateProgress();
+          },
+          isImageLike ? undefined : file
+        );
         progressByFile[i] = 100;
         updateAggregateProgress();
       };
 
-      // Upload up to 6 files concurrently for ultra-fast multi-photo posting
-      for (let start = 0; start < files.length; start += 6) {
-        const batch = files.slice(start, start + 6);
+      // Upload up to 8 files concurrently for ultra-fast multi-photo posting
+      for (let start = 0; start < files.length; start += 8) {
+        const batch = files.slice(start, start + 8);
         await Promise.all(batch.map((file, offset) => uploadSingleFile(file, start + offset)));
       }
 
@@ -1507,6 +1512,7 @@ export function SecurityBackupView({
 
         await onUpdateProfileMedia(updatedEntry, {
           newFilePicked: true,
+          sourceFile: replacementFile,
           onProgress: (pct) => setEditApkProgress(pct),
         });
       } else {

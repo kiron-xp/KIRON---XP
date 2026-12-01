@@ -516,14 +516,15 @@ function cleanProfileMediaPayload(
 
 export async function saveProfileMediaDoc(
   entry: ProfileMediaEntry,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  options?: { skipBlobCache?: boolean }
 ): Promise<ProfileMediaEntry> {
   const docId = sanitizeDocId(entry.id);
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
   const rawData = entry.dataUrl ?? '';
 
   try {
-    if (rawData) {
+    if (rawData && !options?.skipBlobCache) {
       const blobForCache = dataUrlToBlob(rawData, entry.mimeType || 'application/octet-stream');
       void saveCachedMediaBlob(docId, blobForCache);
     }
@@ -549,7 +550,7 @@ export async function saveProfileMediaDoc(
     await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload);
     onProgress?.(12);
 
-    const CHUNK_BATCH = 24;
+    const CHUNK_BATCH = 48;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
       const batchEnd = Math.min(totalChunks, start + CHUNK_BATCH);
       const writes: Promise<void>[] = [];
@@ -711,7 +712,7 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
 
 export async function updateProfileMediaDoc(
   updatedEntry: ProfileMediaEntry,
-  options?: { newFilePicked?: boolean; onProgress?: (pct: number) => void }
+  options?: { newFilePicked?: boolean; onProgress?: (pct: number) => void; skipBlobCache?: boolean }
 ): Promise<ProfileMediaEntry> {
   const docId = sanitizeDocId(updatedEntry.id);
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
@@ -723,7 +724,12 @@ export async function updateProfileMediaDoc(
       URL.revokeObjectURL(cached);
     }
     mediaObjectUrlCache.delete(docId);
-    void deleteCachedMediaBlob(docId);
+    if (!options.skipBlobCache) {
+      void deleteCachedMediaBlob(docId);
+    }
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error('QUOTA_EXCEEDED');
+    }
     try {
       const chunkSnap = await getDocs(
         query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
@@ -735,9 +741,17 @@ export async function updateProfileMediaDoc(
         );
       }
     } catch (error) {
+      if (isQuotaExceededError(error)) {
+        markFirestoreQuotaCooldown(isHardQuotaError(error));
+        throw new Error('QUOTA_EXCEEDED');
+      }
       handleFirestoreError(error, OperationType.DELETE, `${path}/chunks`);
     }
-    return saveProfileMediaDoc({ ...updatedEntry, id: docId, updatedAt: now }, options.onProgress);
+    return saveProfileMediaDoc(
+      { ...updatedEntry, id: docId, updatedAt: now },
+      options.onProgress,
+      { skipBlobCache: options.skipBlobCache }
+    );
   }
 
   const cleanTitle = String(updatedEntry.title ?? '').trim().slice(0, 160);

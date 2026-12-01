@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Database,
   Eye,
   EyeOff,
   ImagePlus,
   KeyRound,
+  Lock,
   RotateCcw,
   Save,
   ShieldAlert,
@@ -12,8 +14,19 @@ import {
   Sparkles,
   Type,
 } from 'lucide-react';
+import {
+  FirestoreDailyQuotaStatus,
+  getFirestoreDailyQuotaStatus,
+  subscribeFirestoreDailyQuota,
+} from '../lib/firestoreQuotaTracker';
 import { DEFAULT_SITE_ENTRY_CONFIG } from '../lib/firestoreVault';
-import { compressImageForVault, sha256Hex, verifySiteEntryPassword } from '../lib/storage';
+import {
+  compressImageForVault,
+  saveLocalSexPassHash,
+  sha256Hex,
+  verifySexEntryPassword,
+  verifySiteEntryPassword,
+} from '../lib/storage';
 import { Language, SiteEntryConfig } from '../types';
 import { SOCIAL_APPS, SocialAppLogoSvg } from './SocialAppIcons';
 
@@ -64,7 +77,25 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
   const [passMsg, setPassMsg] = useState<string | null>(null);
   const [passErr, setPassErr] = useState<string | null>(null);
 
+  const [quotaStatus, setQuotaStatus] = useState<FirestoreDailyQuotaStatus>(() =>
+    getFirestoreDailyQuotaStatus()
+  );
+  const [sexCurrentPass, setSexCurrentPass] = useState('');
+  const [sexNewPass, setSexNewPass] = useState('');
+  const [sexConfirmPass, setSexConfirmPass] = useState('');
+  const [showSexCurrentPass, setShowSexCurrentPass] = useState(false);
+  const [showSexNewPass, setShowSexNewPass] = useState(false);
+  const [savingSexPass, setSavingSexPass] = useState(false);
+  const [sexPassMsg, setSexPassMsg] = useState<string | null>(null);
+  const [sexPassErr, setSexPassErr] = useState<string | null>(null);
+
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return subscribeFirestoreDailyQuota((next) => {
+      setQuotaStatus(next);
+    });
+  }, []);
 
   useEffect(() => {
     setHeaderTitle(config.headerTitle);
@@ -181,6 +212,62 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
       setPassErr(isBn ? 'পাসওয়ার্ড পরিবর্তন করা যায়নি।' : 'Could not update entry password.');
     } finally {
       setSavingPass(false);
+    }
+  };
+
+  const handleChangeSexPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSexPassErr(null);
+    setSexPassMsg(null);
+
+    if (!sexCurrentPass.trim()) {
+      setSexPassErr(isBn ? 'বর্তমান পাসওয়ার্ড লিখুন।' : 'Enter current password.');
+      return;
+    }
+
+    const cleanNew = sexNewPass.trim();
+    if (cleanNew.length < 3) {
+      setSexPassErr(
+        isBn ? 'নতুন পাসওয়ার্ড কমপক্ষে ৩ অক্ষরের হতে হবে।' : 'New password must be at least 3 chars.'
+      );
+      return;
+    }
+
+    if (cleanNew !== sexConfirmPass.trim()) {
+      setSexPassErr(isBn ? 'নতুন পাসওয়ার্ড দুটি মিলছে না।' : 'New passwords do not match.');
+      return;
+    }
+
+    setSavingSexPass(true);
+    try {
+      const valid = await verifySexEntryPassword(sexCurrentPass, config.sexPasswordHash);
+      if (!valid) {
+        setSexPassErr(isBn ? 'বর্তমান পাসওয়ার্ড সঠিক নয়।' : 'Current password is incorrect.');
+        return;
+      }
+
+      const nextHash = await sha256Hex(cleanNew);
+      saveLocalSexPassHash(nextHash);
+      await onSaveConfig({
+        ...buildDraftConfig(),
+        sexPasswordHash: nextHash,
+        updatedAt: Date.now(),
+      });
+
+      setSexCurrentPass('');
+      setSexNewPass('');
+      setSexConfirmPass('');
+      setSexPassMsg(
+        isBn
+          ? 'SEX সেকশনের পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।'
+          : 'SEX section password updated and synced.'
+      );
+    } catch {
+      setSexPassErr(
+        isBn ? 'পাসওয়ার্ড পরিবর্তন করা যায়নি। আবার চেষ্টা করুন।' : 'Could not update SEX password.'
+      );
+    } finally {
+      setSavingSexPass(false);
     }
   };
 
@@ -344,6 +431,207 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
           >
             <KeyRound className="w-3.5 h-3.5" />
             <span>{savingPass ? '...' : isBn ? 'পাসওয়ার্ড আপডেট করুন' : 'Update Entry Password'}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* 1B. SADIYA — Daily Free Read Limit Counter & SEX Password Change */}
+      <form
+        onSubmit={handleChangeSexPassword}
+        className="rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4 shadow-xs"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+            <Lock className="w-4 h-4" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              {isBn
+                ? 'SADIYA — SEX পাসওয়ার্ড ও দৈনিক ফ্রি রিড লিমিট'
+                : 'SADIYA — SEX Password & Daily Free Read Limit'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isBn
+                ? 'দৈনিক ফ্রি রিড কোটা কতটুকু বাকি আছে দেখুন এবং SEX সেকশনে ঢোকার পাসওয়ার্ড পরিবর্তন করুন।'
+                : 'Track remaining daily free cloud read units and change the SEX section password.'}
+            </p>
+          </div>
+        </div>
+
+        {(() => {
+          const remainingPct = Math.max(
+            0,
+            Math.min(100, Math.round((quotaStatus.remaining / quotaStatus.limit) * 100))
+          );
+          const isEmpty = quotaStatus.remaining <= 0 || quotaStatus.exhausted;
+          const isLow = !isEmpty && remainingPct <= 25;
+          const barColor = isEmpty
+            ? 'bg-red-500'
+            : isLow
+            ? 'bg-amber-500'
+            : 'bg-emerald-500';
+          return (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>{isBn ? 'দৈনিক ফ্রি রিড লিমিট' : 'Daily Free Read Limit'}</span>
+                </span>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                  {remainingPct}%
+                </span>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-2">
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isBn ? 'বাকি আছে' : 'Remaining'}
+                  </div>
+                  <div
+                    className={`text-2xl font-extrabold tabular-nums leading-tight ${
+                      isEmpty
+                        ? 'text-red-600 dark:text-red-400'
+                        : isLow
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {quotaStatus.remaining.toLocaleString('en-US')}
+                  </div>
+                </div>
+                <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums space-y-0.5">
+                  <div>
+                    {isBn ? 'মোট লিমিট: ' : 'Total: '}
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {quotaStatus.limit.toLocaleString('en-US')}
+                    </span>
+                  </div>
+                  <div>
+                    {isBn ? 'খরচ হয়েছে: ' : 'Used: '}
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {quotaStatus.used.toLocaleString('en-US')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${barColor}`}
+                  style={{ width: `${remainingPct}%` }}
+                />
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                {isEmpty
+                  ? isBn
+                    ? 'আজকের ফ্রি রিড লিমিট শেষ হয়েছে। আগামীকাল দৈনিক কোটা রিসেট হলেই আবার ৫০,০০০ পাওয়া যাবে।'
+                    : 'Daily free read quota exhausted today. Resets automatically tomorrow.'
+                  : isBn
+                  ? 'প্রতিটি ক্লাউড রিডে বাকি সংখ্যা কমবে (এই ডিভাইসের আনুমানিক হিসাব)। প্রতিদিন রিসেট হয়।'
+                  : 'Counts down on each cloud read from this device and resets daily.'}
+              </p>
+            </div>
+          );
+        })()}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              {isBn ? 'বর্তমান SEX পাসওয়ার্ড' : 'Current SEX Password'}
+            </label>
+            <div className="relative">
+              <input
+                type={showSexCurrentPass ? 'text' : 'password'}
+                value={sexCurrentPass}
+                onChange={(e) => {
+                  setSexCurrentPass(e.target.value);
+                  if (sexPassErr) setSexPassErr(null);
+                }}
+                autoComplete="off"
+                placeholder={isBn ? 'বর্তমান পাসওয়ার্ড' : 'Current password'}
+                className="w-full px-3 py-2 pr-9 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowSexCurrentPass((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                aria-label="Toggle current SEX password"
+              >
+                {showSexCurrentPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              {isBn ? 'নতুন SEX পাসওয়ার্ড' : 'New SEX Password'}
+            </label>
+            <div className="relative">
+              <input
+                type={showSexNewPass ? 'text' : 'password'}
+                value={sexNewPass}
+                onChange={(e) => {
+                  setSexNewPass(e.target.value);
+                  if (sexPassErr) setSexPassErr(null);
+                }}
+                autoComplete="off"
+                placeholder={isBn ? 'নতুন পাসওয়ার্ড' : 'New password'}
+                className="w-full px-3 py-2 pr-9 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowSexNewPass((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                aria-label="Toggle new SEX password"
+              >
+                {showSexNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              {isBn ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm New Password'}
+            </label>
+            <input
+              type={showSexNewPass ? 'text' : 'password'}
+              value={sexConfirmPass}
+              onChange={(e) => {
+                setSexConfirmPass(e.target.value);
+                if (sexPassErr) setSexPassErr(null);
+              }}
+              autoComplete="off"
+              placeholder={isBn ? 'আবার লিখুন' : 'Repeat new password'}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/35 focus:border-rose-500"
+            />
+          </div>
+        </div>
+
+        {sexPassErr && (
+          <div className="flex items-center gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{sexPassErr}</span>
+          </div>
+        )}
+
+        {sexPassMsg && (
+          <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-200">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{sexPassMsg}</span>
+          </div>
+        )}
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingSexPass}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>
+              {savingSexPass ? '...' : isBn ? 'SEX পাসওয়ার্ড সেভ করুন' : 'Update SEX Password'}
+            </span>
           </button>
         </div>
       </form>
