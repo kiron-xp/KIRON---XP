@@ -24,11 +24,14 @@ import {
   SiteEntryConfig,
   VaultData,
 } from '../types';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType, pauseFirestoreNetwork } from './firebase';
 import {
   clearFirestoreDailyQuotaExhausted,
+  clearFirestoreWriteQuotaExhausted,
   estimateDocReadUnits,
+  isFirestoreWriteQuotaExhausted,
   markFirestoreDailyQuotaExhausted,
+  markFirestoreWriteQuotaExhausted,
   recordFirestoreReadUnits,
 } from './firestoreQuotaTracker';
 import {
@@ -50,11 +53,24 @@ const SITE_CONFIG_DOC_ID = 'entry';
 const SITE_CONFIG_CACHE_KEY = 'kiron_site_entry_cache_v1';
 const MIGRATION_FLAG_KEY = 'kiron_firestore_migrated_v1';
 const QUOTA_COOLDOWN_KEY = 'kiron_firestore_quota_cooldown_until_v1';
+const WRITE_COOLDOWN_KEY = 'kiron_firestore_write_cooldown_until_v1';
 const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 
 export function isFirestoreQuotaCooldownActive(): boolean {
   try {
     const raw = sessionStorage.getItem(QUOTA_COOLDOWN_KEY);
+    if (!raw) return false;
+    const until = Number(raw);
+    return Number.isFinite(until) && until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function isFirestoreWriteBlocked(): boolean {
+  if (isFirestoreWriteQuotaExhausted()) return true;
+  try {
+    const raw = sessionStorage.getItem(WRITE_COOLDOWN_KEY);
     if (!raw) return false;
     const until = Number(raw);
     return Number.isFinite(until) && until > Date.now();
@@ -74,6 +90,18 @@ export function markFirestoreQuotaCooldown(isHardQuota: boolean = false): void {
   }
 }
 
+export function markFirestoreWriteBlocked(isHardWriteQuota: boolean = false): void {
+  try {
+    sessionStorage.setItem(WRITE_COOLDOWN_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+  } catch {
+    // ignore
+  }
+  if (isHardWriteQuota) {
+    markFirestoreWriteQuotaExhausted();
+    pauseFirestoreNetwork();
+  }
+}
+
 export function clearFirestoreQuotaCooldown(): void {
   try {
     sessionStorage.removeItem(QUOTA_COOLDOWN_KEY);
@@ -81,6 +109,53 @@ export function clearFirestoreQuotaCooldown(): void {
     // ignore
   }
   clearFirestoreDailyQuotaExhausted();
+}
+
+export function clearFirestoreWriteBlocked(): void {
+  try {
+    sessionStorage.removeItem(WRITE_COOLDOWN_KEY);
+  } catch {
+    // ignore
+  }
+  clearFirestoreWriteQuotaExhausted();
+}
+
+async function runFirestoreWrite<T>(
+  writeOp: () => Promise<T>,
+  operationType: OperationType,
+  path: string,
+  timeoutMs: number = 12000
+): Promise<T> {
+  if (isFirestoreWriteBlocked()) {
+    throw new Error('QUOTA_EXCEEDED');
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      writeOp(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (isOnline) {
+            markFirestoreWriteBlocked(true);
+            reject(new Error('QUOTA_EXCEEDED'));
+          } else {
+            reject(Object.assign(new Error('the client is offline'), { code: 'unavailable' }));
+          }
+        }, timeoutMs);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    clearFirestoreWriteBlocked();
+    return result;
+  } catch (error) {
+    if (timer !== undefined) clearTimeout(timer);
+    if (isQuotaExceededError(error)) {
+      markFirestoreWriteBlocked(isHardQuotaError(error));
+      throw new Error('QUOTA_EXCEEDED');
+    }
+    handleFirestoreError(error, operationType, path);
+  }
 }
 
 export const DEFAULT_SITE_ENTRY_CONFIG: SiteEntryConfig = {
@@ -359,102 +434,104 @@ export async function upsertAccountDoc(account: AccountEntry): Promise<void> {
   const payload = cleanAccountPayload(account);
   const docId = String(payload.id);
   const path = `${ACCOUNTS_PATH}/${docId}`;
-  try {
-    await setDoc(doc(db, ACCOUNTS_PATH, docId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await runFirestoreWrite(
+    () => setDoc(doc(db, ACCOUNTS_PATH, docId), payload),
+    OperationType.WRITE,
+    path
+  );
 }
 
 export async function deleteAccountDoc(id: string): Promise<void> {
   const docId = sanitizeDocId(id);
   const path = `${ACCOUNTS_PATH}/${docId}`;
-  try {
-    await deleteDoc(doc(db, ACCOUNTS_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await runFirestoreWrite(
+    () => deleteDoc(doc(db, ACCOUNTS_PATH, docId)),
+    OperationType.DELETE,
+    path
+  );
 }
 
 export async function upsertEmailDoc(entry: EmailEntry): Promise<void> {
   const payload = cleanEmailPayload(entry);
   const docId = String(payload.id);
   const path = `${EMAILS_PATH}/${docId}`;
-  try {
-    await setDoc(doc(db, EMAILS_PATH, docId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await runFirestoreWrite(
+    () => setDoc(doc(db, EMAILS_PATH, docId), payload),
+    OperationType.WRITE,
+    path
+  );
 }
 
 export async function deleteEmailDoc(id: string): Promise<void> {
   const docId = sanitizeDocId(id);
   const path = `${EMAILS_PATH}/${docId}`;
-  try {
-    await deleteDoc(doc(db, EMAILS_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await runFirestoreWrite(
+    () => deleteDoc(doc(db, EMAILS_PATH, docId)),
+    OperationType.DELETE,
+    path
+  );
 }
 
 export async function upsertNoteDoc(note: NoteEntry): Promise<void> {
   const payload = cleanNotePayload(note);
   const docId = String(payload.id);
   const path = `${NOTES_PATH}/${docId}`;
-  try {
-    await setDoc(doc(db, NOTES_PATH, docId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await runFirestoreWrite(
+    () => setDoc(doc(db, NOTES_PATH, docId), payload),
+    OperationType.WRITE,
+    path
+  );
 }
 
 export async function deleteNoteDoc(id: string): Promise<void> {
   const docId = sanitizeDocId(id);
   const path = `${NOTES_PATH}/${docId}`;
-  try {
-    await deleteDoc(doc(db, NOTES_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await runFirestoreWrite(
+    () => deleteDoc(doc(db, NOTES_PATH, docId)),
+    OperationType.DELETE,
+    path
+  );
 }
 
 export async function upsertSheetDoc(sheet: SheetEntry): Promise<void> {
   const payload = cleanSheetPayload(sheet);
   const path = `${SHEETS_PATH}/${payload.id}`;
-  try {
-    await setDoc(doc(db, SHEETS_PATH, payload.id), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await runFirestoreWrite(
+    () => setDoc(doc(db, SHEETS_PATH, payload.id), payload),
+    OperationType.WRITE,
+    path
+  );
 }
 
 export async function deleteSheetDoc(id: string): Promise<void> {
   const docId = sanitizeDocId(id);
   const path = `${SHEETS_PATH}/${docId}`;
-  try {
-    await deleteDoc(doc(db, SHEETS_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await runFirestoreWrite(
+    () => deleteDoc(doc(db, SHEETS_PATH, docId)),
+    OperationType.DELETE,
+    path
+  );
 }
 
 export async function replaceRecoveryCodesInFirestore(
   previousCodes: RecoveryCode[],
   nextCodes: RecoveryCode[]
 ): Promise<void> {
-  try {
-    await Promise.all(
-      previousCodes.map((rc) => deleteDoc(doc(db, RECOVERY_PATH, sanitizeDocId(rc.id))))
-    );
-    await Promise.all(
-      nextCodes.map((rc) => {
-        const payload = cleanRecoveryPayload(rc);
-        return setDoc(doc(db, RECOVERY_PATH, String(payload.id)), payload);
-      })
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, RECOVERY_PATH);
-  }
+  await runFirestoreWrite(
+    async () => {
+      await Promise.all(
+        previousCodes.map((rc) => deleteDoc(doc(db, RECOVERY_PATH, sanitizeDocId(rc.id))))
+      );
+      await Promise.all(
+        nextCodes.map((rc) => {
+          const payload = cleanRecoveryPayload(rc);
+          return setDoc(doc(db, RECOVERY_PATH, String(payload.id)), payload);
+        })
+      );
+    },
+    OperationType.WRITE,
+    RECOVERY_PATH
+  );
 }
 
 function cleanProfileMediaPayload(
@@ -529,14 +606,18 @@ export async function saveProfileMediaDoc(
       void saveCachedMediaBlob(docId, blobForCache);
     }
 
-    if (isFirestoreQuotaCooldownActive()) {
+    if (isFirestoreWriteBlocked()) {
       throw new Error('QUOTA_EXCEEDED');
     }
 
     if (rawData.length <= INLINE_MEDIA_MAX_CHARS) {
       const payload = cleanProfileMediaPayload({ ...entry, id: docId }, rawData, 0);
-      await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload);
-      clearFirestoreQuotaCooldown();
+      await runFirestoreWrite(
+        () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload),
+        OperationType.WRITE,
+        path,
+        15000
+      );
       onProgress?.(100);
       return { ...entry, id: docId, chunkCount: 0, dataUrl: rawData || undefined };
     }
@@ -547,37 +628,48 @@ export async function saveProfileMediaDoc(
     }
 
     const parentPayload = cleanProfileMediaPayload({ ...entry, id: docId }, '', totalChunks);
-    await setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload);
+    await runFirestoreWrite(
+      () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload),
+      OperationType.WRITE,
+      path,
+      15000
+    );
     onProgress?.(12);
 
-    const CHUNK_BATCH = 48;
+    const CHUNK_BATCH = 24;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
       const batchEnd = Math.min(totalChunks, start + CHUNK_BATCH);
-      const writes: Promise<void>[] = [];
-      for (let i = start; i < batchEnd; i += 1) {
-        const slice = rawData.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
-        const chunkId = `chunk-${i}`;
-        writes.push(
-          setDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', chunkId), {
-            id: chunkId,
-            mediaId: docId,
-            index: i,
-            data: slice,
-          })
-        );
-      }
-      await Promise.all(writes);
+      await runFirestoreWrite(
+        async () => {
+          const writes: Promise<void>[] = [];
+          for (let i = start; i < batchEnd; i += 1) {
+            const slice = rawData.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
+            const chunkId = `chunk-${i}`;
+            writes.push(
+              setDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', chunkId), {
+                id: chunkId,
+                mediaId: docId,
+                index: i,
+                data: slice,
+              })
+            );
+          }
+          await Promise.all(writes);
+        },
+        OperationType.WRITE,
+        `${path}/chunks`,
+        25000
+      );
       onProgress?.(Math.min(100, Math.round(12 + (batchEnd / totalChunks) * 88)));
     }
 
-    clearFirestoreQuotaCooldown();
     return { ...entry, id: docId, chunkCount: totalChunks, dataUrl: undefined };
   } catch (error) {
-    if (error instanceof Error && error.message === 'VIDEO_TOO_LARGE') {
+    if (error instanceof Error && (error.message === 'VIDEO_TOO_LARGE' || error.message === 'QUOTA_EXCEEDED')) {
       throw error;
     }
     if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown(isHardQuotaError(error));
+      markFirestoreWriteBlocked(isHardQuotaError(error));
       throw new Error('QUOTA_EXCEEDED');
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -685,29 +777,27 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
   }
   mediaObjectUrlCache.delete(docId);
   void deleteCachedMediaBlob(docId);
-  if (isFirestoreQuotaCooldownActive()) {
+  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) {
     throw new Error('QUOTA_EXCEEDED');
   }
   const path = `${PROFILE_MEDIA_PATH}/${docId}`;
-  try {
-    const chunkSnap = await getDocs(
-      query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
-    );
-    recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
-    if (!chunkSnap.empty) {
-      await Promise.all(
-        chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
+  await runFirestoreWrite(
+    async () => {
+      const chunkSnap = await getDocs(
+        query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
       );
-    }
-    await deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId));
-    clearFirestoreQuotaCooldown();
-  } catch (error) {
-    if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown(isHardQuotaError(error));
-      throw new Error('QUOTA_EXCEEDED');
-    }
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+      recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
+      if (!chunkSnap.empty) {
+        await Promise.all(
+          chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
+        );
+      }
+      await deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId));
+    },
+    OperationType.DELETE,
+    path,
+    15000
+  );
 }
 
 export async function updateProfileMediaDoc(
@@ -727,26 +817,25 @@ export async function updateProfileMediaDoc(
     if (!options.skipBlobCache) {
       void deleteCachedMediaBlob(docId);
     }
-    if (isFirestoreQuotaCooldownActive()) {
+    if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) {
       throw new Error('QUOTA_EXCEEDED');
     }
-    try {
-      const chunkSnap = await getDocs(
-        query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
-      );
-      recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
-      if (!chunkSnap.empty) {
-        await Promise.all(
-          chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
+    await runFirestoreWrite(
+      async () => {
+        const chunkSnap = await getDocs(
+          query(collection(db, PROFILE_MEDIA_PATH, docId, 'chunks'), where('index', '>=', 0))
         );
-      }
-    } catch (error) {
-      if (isQuotaExceededError(error)) {
-        markFirestoreQuotaCooldown(isHardQuotaError(error));
-        throw new Error('QUOTA_EXCEEDED');
-      }
-      handleFirestoreError(error, OperationType.DELETE, `${path}/chunks`);
-    }
+        recordFirestoreReadUnits(Math.max(1, chunkSnap.size));
+        if (!chunkSnap.empty) {
+          await Promise.all(
+            chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
+          );
+        }
+      },
+      OperationType.DELETE,
+      `${path}/chunks`,
+      15000
+    );
     return saveProfileMediaDoc(
       { ...updatedEntry, id: docId, updatedAt: now },
       options.onProgress,
@@ -776,36 +865,30 @@ export async function updateProfileMediaDoc(
     updatedAt: now,
   };
 
-  try {
-    if (isFirestoreQuotaCooldownActive()) {
-      throw new Error('QUOTA_EXCEEDED');
-    }
-    await updateDoc(doc(db, PROFILE_MEDIA_PATH, docId), patch);
-    clearFirestoreQuotaCooldown();
-    options?.onProgress?.(100);
-    return {
-      ...updatedEntry,
-      id: docId,
-      title: cleanTitle,
-      category: cleanCategory || undefined,
-      numberValue: cleanNumberValue || undefined,
-      fileName: cleanFileName || undefined,
-      note: cleanNote || undefined,
-      thumbnailDataUrl: validThumb,
-      updatedAt: now,
-    };
-  } catch (error) {
-    if (isQuotaExceededError(error)) {
-      markFirestoreQuotaCooldown(isHardQuotaError(error));
-      throw new Error('QUOTA_EXCEEDED');
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await runFirestoreWrite(
+    () => updateDoc(doc(db, PROFILE_MEDIA_PATH, docId), patch),
+    OperationType.WRITE,
+    path,
+    12000
+  );
+  options?.onProgress?.(100);
+  return {
+    ...updatedEntry,
+    id: docId,
+    title: cleanTitle,
+    category: cleanCategory || undefined,
+    numberValue: cleanNumberValue || undefined,
+    fileName: cleanFileName || undefined,
+    note: cleanNote || undefined,
+    thumbnailDataUrl: validThumb,
+    updatedAt: now,
+  };
 }
 
 export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Promise<void> {
   try {
     if (localStorage.getItem(MIGRATION_FLAG_KEY) === '1') return;
+    if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
 
     const hasAnyLocalData =
       localVault.accounts.length > 0 ||
@@ -908,11 +991,12 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 export async function flushPendingMediaOps(): Promise<void> {
-  if (isFirestoreQuotaCooldownActive()) return;
+  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
   const ops = await loadPendingMediaOps();
   if (ops.length === 0) return;
 
   for (const op of ops) {
+    if (isFirestoreWriteBlocked()) break;
     try {
       if (op.type === 'delete') {
         await deleteProfileMediaDoc(op.id);
@@ -935,7 +1019,7 @@ export async function flushPendingMediaOps(): Promise<void> {
       }
     } catch (err) {
       if (isQuotaExceededError(err)) {
-        markFirestoreQuotaCooldown(isHardQuotaError(err));
+        markFirestoreWriteBlocked(isHardQuotaError(err));
         // Still over quota today; leave remaining ops safely in IndexedDB outbox for next open
         break;
       }
@@ -1194,11 +1278,12 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
     updatedAt: Number(payload.updatedAt),
   };
   cacheSiteEntryConfig(normalized);
-  try {
-    await setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await runFirestoreWrite(
+    () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
+    OperationType.WRITE,
+    path,
+    12000
+  );
   return normalized;
 }
 

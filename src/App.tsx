@@ -51,6 +51,7 @@ import {
   upsertEmailDoc,
   upsertNoteDoc,
 } from './lib/firestoreVault';
+import { isFirestoreWriteQuotaExhausted } from './lib/firestoreQuotaTracker';
 import { getTranslations } from './lib/i18n';
 import {
   enqueuePendingMediaOp,
@@ -160,7 +161,9 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
-  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(() =>
+    isFirestoreWriteQuotaExhausted()
+  );
   const [pendingSharedMedia, setPendingSharedMedia] = useState<
     (ReceivedSharePayload & { nonce: number }) | null
   >(null);
@@ -642,7 +645,11 @@ export default function App() {
     try {
       await upsertAccountDoc(savedEntry);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -653,7 +660,11 @@ export default function App() {
     try {
       await deleteAccountDoc(id);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -667,7 +678,11 @@ export default function App() {
     try {
       await upsertAccountDoc(updatedAcc);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -689,7 +704,11 @@ export default function App() {
     try {
       await upsertNoteDoc(newNote);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -711,7 +730,11 @@ export default function App() {
     try {
       await upsertNoteDoc(updatedNote);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -723,7 +746,11 @@ export default function App() {
     try {
       await deleteNoteDoc(id);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -745,7 +772,11 @@ export default function App() {
     try {
       await upsertEmailDoc(newEntry);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -768,7 +799,11 @@ export default function App() {
     try {
       await upsertEmailDoc(updatedEmail);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -780,7 +815,11 @@ export default function App() {
     try {
       await deleteEmailDoc(id);
     } catch (err) {
-      console.error(err);
+      if (isQuotaExceededError(err)) {
+        setFirestoreQuotaExceeded(true);
+      } else {
+        console.error(err);
+      }
     }
   };
 

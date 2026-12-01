@@ -1,10 +1,18 @@
 export const FIRESTORE_DAILY_FREE_READ_LIMIT = 50000;
+export const FIRESTORE_DAILY_FREE_WRITE_LIMIT = 20000;
 
 const QUOTA_STORAGE_KEY = 'kiron_firestore_daily_reads_v1';
+const WRITE_QUOTA_STORAGE_KEY = 'kiron_firestore_daily_writes_v1';
 
 interface DailyReadState {
   dateKey: string;
   usedUnits: number;
+  exhausted: boolean;
+  updatedAt: number;
+}
+
+interface DailyWriteState {
+  dateKey: string;
   exhausted: boolean;
   updatedAt: number;
 }
@@ -15,6 +23,7 @@ export interface FirestoreDailyQuotaStatus {
   used: number;
   remaining: number;
   exhausted: boolean;
+  writeExhausted: boolean;
   updatedAt: number;
 }
 
@@ -79,7 +88,40 @@ function loadState(): DailyReadState {
   }
 }
 
-function toStatus(state: DailyReadState): FirestoreDailyQuotaStatus {
+function loadWriteState(): DailyWriteState {
+  const todayKey = getFirebaseQuotaDateKey();
+  try {
+    const raw = localStorage.getItem(WRITE_QUOTA_STORAGE_KEY);
+    if (!raw) {
+      return {
+        dateKey: todayKey,
+        exhausted: false,
+        updatedAt: Date.now(),
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<DailyWriteState>;
+    if (parsed.dateKey !== todayKey) {
+      return {
+        dateKey: todayKey,
+        exhausted: false,
+        updatedAt: Date.now(),
+      };
+    }
+    return {
+      dateKey: todayKey,
+      exhausted: Boolean(parsed.exhausted),
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return {
+      dateKey: todayKey,
+      exhausted: false,
+      updatedAt: Date.now(),
+    };
+  }
+}
+
+function toStatus(state: DailyReadState, writeState: DailyWriteState = loadWriteState()): FirestoreDailyQuotaStatus {
   const used = state.exhausted
     ? FIRESTORE_DAILY_FREE_READ_LIMIT
     : Math.min(FIRESTORE_DAILY_FREE_READ_LIMIT, Math.max(0, state.usedUnits));
@@ -90,8 +132,16 @@ function toStatus(state: DailyReadState): FirestoreDailyQuotaStatus {
     used,
     remaining,
     exhausted: state.exhausted || remaining === 0,
-    updatedAt: state.updatedAt,
+    writeExhausted: writeState.exhausted,
+    updatedAt: Math.max(state.updatedAt, writeState.updatedAt),
   };
+}
+
+function notifyListeners(state: DailyReadState = loadState(), writeState: DailyWriteState = loadWriteState()): void {
+  const status = toStatus(state, writeState);
+  for (const listener of listeners) {
+    listener(status);
+  }
 }
 
 function saveState(state: DailyReadState): void {
@@ -100,14 +150,44 @@ function saveState(state: DailyReadState): void {
   } catch {
     // ignore storage quota errors
   }
-  const status = toStatus(state);
-  for (const listener of listeners) {
-    listener(status);
+  notifyListeners(state, loadWriteState());
+}
+
+function saveWriteState(writeState: DailyWriteState): void {
+  try {
+    localStorage.setItem(WRITE_QUOTA_STORAGE_KEY, JSON.stringify(writeState));
+  } catch {
+    // ignore storage quota errors
   }
+  notifyListeners(loadState(), writeState);
 }
 
 export function getFirestoreDailyQuotaStatus(): FirestoreDailyQuotaStatus {
-  return toStatus(loadState());
+  return toStatus(loadState(), loadWriteState());
+}
+
+export function isFirestoreWriteQuotaExhausted(): boolean {
+  return loadWriteState().exhausted;
+}
+
+export function markFirestoreWriteQuotaExhausted(): void {
+  const current = loadWriteState();
+  if (current.exhausted) return;
+  saveWriteState({
+    dateKey: getFirebaseQuotaDateKey(),
+    exhausted: true,
+    updatedAt: Date.now(),
+  });
+}
+
+export function clearFirestoreWriteQuotaExhausted(): void {
+  const current = loadWriteState();
+  if (!current.exhausted) return;
+  saveWriteState({
+    dateKey: getFirebaseQuotaDateKey(),
+    exhausted: false,
+    updatedAt: Date.now(),
+  });
 }
 
 export function subscribeFirestoreDailyQuota(
@@ -117,7 +197,7 @@ export function subscribeFirestoreDailyQuota(
   listener(getFirestoreDailyQuotaStatus());
 
   const handleStorage = (e: StorageEvent) => {
-    if (e.key === QUOTA_STORAGE_KEY) {
+    if (e.key === QUOTA_STORAGE_KEY || e.key === WRITE_QUOTA_STORAGE_KEY) {
       listener(getFirestoreDailyQuotaStatus());
     }
   };

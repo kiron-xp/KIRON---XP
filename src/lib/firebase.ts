@@ -1,29 +1,63 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   markFirestoreDailyQuotaExhausted,
+  markFirestoreWriteQuotaExhausted,
   recordFirestoreReadUnits,
 } from './firestoreQuotaTracker';
 
 const app = initializeApp(firebaseConfig);
+
+function cleanupLegacyFirestoreIndexedDb(): void {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return;
+  try {
+    const idbFactory = window.indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idbFactory.databases === 'function') {
+      void idbFactory
+        .databases()
+        .then((dbs) => {
+          for (const entry of dbs) {
+            if (entry.name && entry.name.startsWith('firestore/')) {
+              try {
+                window.indexedDB.deleteDatabase(entry.name);
+              } catch {
+                // ignore
+              }
+            }
+          }
+        })
+        .catch(() => {
+          // ignore
+        });
+    } else {
+      window.indexedDB.deleteDatabase(
+        `firestore/[DEFAULT]/${firebaseConfig.projectId}/${firebaseConfig.firestoreDatabaseId}`
+      );
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+cleanupLegacyFirestoreIndexedDb();
 
 function createFirestoreDb() {
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -34,6 +68,16 @@ function createFirestoreDb() {
 
 export const db = createFirestoreDb();
 export const auth = getAuth(app);
+
+let networkPaused = false;
+
+export function pauseFirestoreNetwork(): void {
+  if (networkPaused) return;
+  networkPaused = true;
+  void disableNetwork(db).catch(() => {
+    // ignore
+  });
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -95,7 +139,9 @@ export async function testConnection(): Promise<void> {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    if (msg.includes('quota') || msg.includes('resource-exhausted') || msg.includes('resource_exhausted')) {
+    if (msg.includes('write units')) {
+      markFirestoreWriteQuotaExhausted();
+    } else if (msg.includes('quota') || msg.includes('resource-exhausted') || msg.includes('resource_exhausted')) {
       markFirestoreDailyQuotaExhausted();
     } else if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');

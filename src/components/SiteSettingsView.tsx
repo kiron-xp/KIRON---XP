@@ -531,6 +531,14 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
                   ? 'প্রতিটি ক্লাউড রিডে বাকি সংখ্যা কমবে (এই ডিভাইসের আনুমানিক হিসাব)। প্রতিদিন রিসেট হয়।'
                   : 'Counts down on each cloud read from this device and resets daily.'}
               </p>
+
+              {quotaStatus.writeExhausted && (
+                <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300 font-medium pt-1 border-t border-slate-200 dark:border-slate-800">
+                  {isBn
+                    ? 'আজকের দৈনিক ফ্রি রাইট কোটা (২০,০০০) শেষ হয়েছে। নতুন পোস্ট/তথ্য আপনার ডিভাইসে নিরাপদভাবে সেভ থাকবে এবং আগামীকাল কোটা রিসেট হলে ক্লাউডে সিঙ্ক হবে।'
+                    : 'Daily free write quota (20,000) reached today. Changes stay saved locally and sync once quota resets tomorrow.'}
+                </p>
+              )}
             </div>
           );
         })()}
