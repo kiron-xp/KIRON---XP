@@ -51,6 +51,8 @@ const PROFILE_MEDIA_PATH = 'profileMedia';
 const SITE_CONFIG_PATH = 'siteConfig';
 const SITE_CONFIG_DOC_ID = 'entry';
 const SITE_CONFIG_CACHE_KEY = 'kiron_site_entry_cache_v1';
+const SITE_NOTICE_STORAGE_KEY = 'kiron_site_notice_board_v1';
+const SITE_CONFIG_PENDING_KEY = 'kiron_site_entry_pending_v1';
 const MIGRATION_FLAG_KEY = 'kiron_firestore_migrated_v1';
 const QUOTA_COOLDOWN_KEY = 'kiron_firestore_quota_cooldown_until_v1';
 const WRITE_COOLDOWN_KEY = 'kiron_firestore_write_cooldown_until_v1';
@@ -187,26 +189,109 @@ export const DEFAULT_SITE_ENTRY_CONFIG: SiteEntryConfig = {
   updatedAt: 0,
 };
 
-export function loadCachedSiteEntryConfig(): SiteEntryConfig {
+interface SavedSiteNoticeRecord {
+  text: string;
+  updatedAt: number;
+}
+
+function loadSavedSiteNotice(): SavedSiteNoticeRecord | null {
   try {
-    const raw = localStorage.getItem(SITE_CONFIG_CACHE_KEY);
-    if (!raw) return DEFAULT_SITE_ENTRY_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<SiteEntryConfig>;
-    return {
-      ...DEFAULT_SITE_ENTRY_CONFIG,
-      ...parsed,
-      id: SITE_CONFIG_DOC_ID,
-    };
+    const raw = localStorage.getItem(SITE_NOTICE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedSiteNoticeRecord>;
+    if (typeof parsed.text !== 'string') return null;
+    const updatedAt =
+      typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+        ? parsed.updatedAt
+        : 0;
+    return { text: parsed.text, updatedAt };
   } catch {
-    return DEFAULT_SITE_ENTRY_CONFIG;
+    return null;
   }
 }
 
+function saveSiteNoticeRecord(text: string, updatedAt: number): void {
+  try {
+    const record: SavedSiteNoticeRecord = {
+      text: String(text ?? '').trim().slice(0, 600),
+      updatedAt,
+    };
+    localStorage.setItem(SITE_NOTICE_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getPendingSiteConfigTimestamp(): number {
+  try {
+    const raw = localStorage.getItem(SITE_CONFIG_PENDING_KEY);
+    if (!raw) return 0;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function markPendingSiteConfigSync(updatedAt: number): void {
+  try {
+    localStorage.setItem(SITE_CONFIG_PENDING_KEY, String(updatedAt || Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
+function clearPendingSiteConfigSync(): void {
+  try {
+    localStorage.removeItem(SITE_CONFIG_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCachedSiteEntryConfig(): SiteEntryConfig {
+  let merged: SiteEntryConfig = { ...DEFAULT_SITE_ENTRY_CONFIG };
+  try {
+    const raw = localStorage.getItem(SITE_CONFIG_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SiteEntryConfig>;
+      merged = {
+        ...DEFAULT_SITE_ENTRY_CONFIG,
+        ...parsed,
+        id: SITE_CONFIG_DOC_ID,
+      };
+    }
+  } catch {
+    // fallback to defaults
+  }
+
+  const noticeRecord = loadSavedSiteNotice();
+  if (noticeRecord && noticeRecord.updatedAt >= (merged.updatedAt || 0)) {
+    merged = {
+      ...merged,
+      noticeBoard: noticeRecord.text,
+      updatedAt: Math.max(merged.updatedAt || 0, noticeRecord.updatedAt),
+    };
+  }
+  return merged;
+}
+
 function cacheSiteEntryConfig(config: SiteEntryConfig): void {
+  saveSiteNoticeRecord(config.noticeBoard ?? '', config.updatedAt || Date.now());
   try {
     localStorage.setItem(SITE_CONFIG_CACHE_KEY, JSON.stringify(config));
   } catch {
-    // ignore storage quota errors
+    // Fallback if huge wallpaperDataUrl pushes localStorage near 5MB quota: persist all settings + noticeBoard without heavy data URLs
+    try {
+      const slim: SiteEntryConfig = {
+        ...config,
+        wallpaperDataUrl: undefined,
+        insideWallpaperDataUrl: undefined,
+      };
+      localStorage.setItem(SITE_CONFIG_CACHE_KEY, JSON.stringify(slim));
+    } catch {
+      // ignore storage quota errors
+    }
   }
 }
 
@@ -1253,6 +1338,7 @@ function cleanSiteEntryConfigPayload(config: SiteEntryConfig): Record<string, un
 export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<SiteEntryConfig> {
   const payload = cleanSiteEntryConfigPayload(config);
   const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
+  const updatedAt = Number(payload.updatedAt);
   const normalized: SiteEntryConfig = {
     id: SITE_CONFIG_DOC_ID,
     headerTitle: String(payload.headerTitle),
@@ -1283,8 +1369,9 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
       typeof payload.entryPasswordHash === 'string' ? payload.entryPasswordHash : undefined,
     sexPasswordHash:
       typeof payload.sexPasswordHash === 'string' ? payload.sexPasswordHash : undefined,
-    updatedAt: Number(payload.updatedAt),
+    updatedAt,
   };
+  markPendingSiteConfigSync(updatedAt);
   cacheSiteEntryConfig(normalized);
   await runFirestoreWrite(
     () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
@@ -1292,7 +1379,32 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
     path,
     12000
   );
+  clearPendingSiteConfigSync();
   return normalized;
+}
+
+let flushingSiteConfig = false;
+export async function flushPendingSiteEntryConfig(): Promise<void> {
+  if (flushingSiteConfig) return;
+  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
+  const pendingTs = getPendingSiteConfigTimestamp();
+  if (!pendingTs) return;
+  flushingSiteConfig = true;
+  try {
+    const cached = loadCachedSiteEntryConfig();
+    const payload = cleanSiteEntryConfigPayload(cached);
+    await runFirestoreWrite(
+      () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
+      OperationType.WRITE,
+      `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`,
+      12000
+    );
+    clearPendingSiteConfigSync();
+  } catch {
+    // Still blocked or offline; keep local pending state safely intact
+  } finally {
+    flushingSiteConfig = false;
+  }
 }
 
 export function subscribeToSiteEntryConfig(
@@ -1308,6 +1420,25 @@ export function subscribeToSiteEntryConfig(
       }
       if (!snapshot.exists()) return;
       const raw = snapshot.data() as Partial<SiteEntryConfig>;
+      const remoteUpdatedAt =
+        typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
+      const cached = loadCachedSiteEntryConfig();
+      const pendingTs = getPendingSiteConfigTimestamp();
+      const savedNotice = loadSavedSiteNotice();
+
+      // Never overwrite newer unsynced local settings / Notice Board with an older Firestore doc
+      if (
+        pendingTs > 0 ||
+        (cached.updatedAt || 0) > remoteUpdatedAt ||
+        (savedNotice !== null && savedNotice.updatedAt > remoteUpdatedAt)
+      ) {
+        onConfig(cached);
+        if (pendingTs > 0 && !isFirestoreWriteBlocked()) {
+          void flushPendingSiteEntryConfig();
+        }
+        return;
+      }
+
       const next: SiteEntryConfig = {
         ...DEFAULT_SITE_ENTRY_CONFIG,
         ...raw,

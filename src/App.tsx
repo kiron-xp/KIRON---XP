@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Database,
   FilePlus,
   Globe,
   ImagePlus,
+  KeyRound,
   Lock,
   Mail,
   MailPlus,
+  Megaphone,
   Menu,
   Moon,
   Plus,
@@ -15,6 +18,7 @@ import {
   SlidersHorizontal,
   StickyNote,
   Sun,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -38,6 +42,7 @@ import {
   deleteNoteDoc,
   deleteProfileMediaDoc,
   flushPendingMediaOps,
+  flushPendingSiteEntryConfig,
   isQuotaExceededError,
   loadCachedSiteEntryConfig,
   migrateLocalDataToFirestoreOnce,
@@ -51,7 +56,12 @@ import {
   upsertEmailDoc,
   upsertNoteDoc,
 } from './lib/firestoreVault';
-import { isFirestoreWriteQuotaExhausted } from './lib/firestoreQuotaTracker';
+import {
+  FirestoreDailyQuotaStatus,
+  getFirestoreDailyQuotaStatus,
+  isFirestoreWriteQuotaExhausted,
+  subscribeFirestoreDailyQuota,
+} from './lib/firestoreQuotaTracker';
 import { getTranslations } from './lib/i18n';
 import {
   enqueuePendingMediaOp,
@@ -159,7 +169,13 @@ export default function App() {
   const [editingAccount, setEditingAccount] = useState<AccountEntry | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sadiyaModalOpen, setSadiyaModalOpen] = useState(false);
   const [siteConfig, setSiteConfig] = useState<SiteEntryConfig>(() => loadCachedSiteEntryConfig());
+  const [sadiyaNoticeDraft, setSadiyaNoticeDraft] = useState(() => loadCachedSiteEntryConfig().noticeBoard ?? '');
+  const [savingSadiyaNotice, setSavingSadiyaNotice] = useState(false);
+  const [quotaStatus, setQuotaStatus] = useState<FirestoreDailyQuotaStatus>(() =>
+    getFirestoreDailyQuotaStatus()
+  );
   const [activeProfile, setActiveProfile] = useState<{ name: string; password: string } | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(() =>
     isFirestoreWriteQuotaExhausted()
@@ -169,6 +185,16 @@ export default function App() {
   >(null);
   const vaultRef = useRef<VaultData>(vault);
   vaultRef.current = vault;
+
+  useEffect(() => {
+    setSadiyaNoticeDraft(siteConfig.noticeBoard ?? '');
+  }, [siteConfig.noticeBoard]);
+
+  useEffect(() => {
+    return subscribeFirestoreDailyQuota((next) => {
+      setQuotaStatus(next);
+    });
+  }, []);
 
   useEffect(() => {
     if (activeTab !== 'add') {
@@ -324,8 +350,9 @@ export default function App() {
         }));
       }
 
-      // Flush any locally queued uploads/edits/deletes when cloud quota is available
+      // Flush any locally queued uploads/edits/deletes & site config when cloud quota is available
       void flushPendingMediaOps();
+      void flushPendingSiteEntryConfig();
 
       // Incremental sync: only fetch profileMedia created newer than local cache so reloading uses ~0 read units
       const maxCachedCreatedAt = reconciled.reduce(
@@ -431,6 +458,7 @@ export default function App() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setDrawerOpen(false);
+        setSadiyaModalOpen(false);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -1273,6 +1301,13 @@ export default function App() {
 
           <div className="ml-auto md:ml-0 flex items-center gap-2 shrink-0">
             <PWAInstallButton lang={lang} variant="header" />
+            <button
+              type="button"
+              onClick={() => setSadiyaModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-bold tracking-wide text-rose-700 dark:text-rose-300 transition-colors shrink-0"
+            >
+              <span>SADIYA</span>
+            </button>
           </div>
         </header>
 
@@ -1386,6 +1421,215 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* SADIYA Quick Panel Modal (Top-Right Header) */}
+      {sadiyaModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          onClick={() => setSadiyaModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="SADIYA"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold text-xs">
+                  S
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                    SADIYA
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'দৈনিক ফ্রি রিড লিমিট ও দ্রুত নোটস বোর্ড'
+                      : 'Daily Free Read Limit & Quick Notice Board'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSadiyaModalOpen(false)}
+                aria-label={t.close}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {(() => {
+                const remainingPct = Math.max(
+                  0,
+                  Math.min(100, Math.round((quotaStatus.remaining / quotaStatus.limit) * 100))
+                );
+                const isEmpty = quotaStatus.remaining <= 0 || quotaStatus.exhausted;
+                const isLow = !isEmpty && remainingPct <= 25;
+                const barColor = isEmpty
+                  ? 'bg-red-500'
+                  : isLow
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500';
+                return (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          {lang === 'bn' ? 'দৈনিক ফ্রি রিড লিমিট' : 'Daily Free Read Limit'}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                        {remainingPct}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {lang === 'bn' ? 'বাকি আছে' : 'Remaining'}
+                        </div>
+                        <div
+                          className={`text-2xl font-extrabold tabular-nums leading-tight ${
+                            isEmpty
+                              ? 'text-red-600 dark:text-red-400'
+                              : isLow
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {quotaStatus.remaining.toLocaleString('en-US')}
+                        </div>
+                      </div>
+                      <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums space-y-0.5">
+                        <div>
+                          {lang === 'bn' ? 'মোট লিমিট: ' : 'Total: '}
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            {quotaStatus.limit.toLocaleString('en-US')}
+                          </span>
+                        </div>
+                        <div>
+                          {lang === 'bn' ? 'খরচ হয়েছে: ' : 'Used: '}
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            {quotaStatus.used.toLocaleString('en-US')}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${barColor}`}
+                        style={{ width: `${remainingPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Quick Home Notice Board Control */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <Megaphone className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                    <span>
+                      {lang === 'bn' ? 'হোম পেজ নোটস বোর্ড' : 'Home Notice Board'}
+                    </span>
+                  </label>
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    {sadiyaNoticeDraft.length}/600
+                  </span>
+                </div>
+                <textarea
+                  rows={3}
+                  maxLength={600}
+                  value={sadiyaNoticeDraft}
+                  onChange={(e) => setSadiyaNoticeDraft(e.target.value)}
+                  placeholder={
+                    lang === 'bn'
+                      ? 'এখানে নোটিস লিখুন... আপনি না মুছা পর্যন্ত স্থায়ী থাকবে।'
+                      : 'Write a notice here... stays permanently until deleted.'
+                  }
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                />
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  {(sadiyaNoticeDraft.trim().length > 0 || (siteConfig.noticeBoard?.trim().length ?? 0) > 0) ? (
+                    <button
+                      type="button"
+                      disabled={savingSadiyaNotice}
+                      onClick={async () => {
+                        setSavingSadiyaNotice(true);
+                        setSadiyaNoticeDraft('');
+                        try {
+                          await handleSaveSiteConfig({
+                            ...siteConfig,
+                            noticeBoard: '',
+                            updatedAt: Date.now(),
+                          });
+                          showToast(lang === 'bn' ? 'নোটিস মুছে ফেলা হয়েছে।' : 'Notice deleted.');
+                        } finally {
+                          setSavingSadiyaNotice(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800/80 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/60 text-xs font-semibold text-red-600 dark:text-red-300 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'নোটিস মুছুন' : 'Delete Notice'}</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={savingSadiyaNotice}
+                    onClick={async () => {
+                      setSavingSadiyaNotice(true);
+                      try {
+                        await handleSaveSiteConfig({
+                          ...siteConfig,
+                          noticeBoard: sadiyaNoticeDraft.trim(),
+                          updatedAt: Date.now(),
+                        });
+                        showToast(lang === 'bn' ? 'নোটিস সেভ হয়েছে।' : 'Notice saved.');
+                        setSadiyaModalOpen(false);
+                      } finally {
+                        setSavingSadiyaNotice(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'নোটিস সেভ করুন' : 'Save Notice'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSadiyaModalOpen(false);
+                    setActiveTab('site-settings');
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                  <span>
+                    {lang === 'bn'
+                      ? 'KIRON সেটিংস ও SEX পাসওয়ার্ড পরিবর্তন'
+                      : 'KIRON Settings & SEX Password'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Non-intrusive Toast Notification */}
       {toast && (
