@@ -475,13 +475,13 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               {isBn
-                ? 'SADIYA — SEX পাসওয়ার্ড ও দৈনিক ফ্রি রিড লিমিট'
-                : 'SADIYA — SEX Password & Daily Free Read Limit'}
+                ? 'SEX পাসওয়ার্ড ও দৈনিক ফ্রি রিড / রাইট লিমিট'
+                : 'SEX Password & Daily Free Read / Write Limits'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isBn
-                ? 'দৈনিক ফ্রি রিড কোটা কতটুকু বাকি আছে দেখুন এবং SEX সেকশনে ঢোকার পাসওয়ার্ড পরিবর্তন করুন।'
-                : 'Track remaining daily free cloud read units and change the SEX section password.'}
+                ? 'দৈনিক ফ্রি রিড (৫০,০০০) ও রাইট (২০,০০০) কোটা শেষ হওয়ার আগেই লাইভ হিসাব দেখুন এবং SEX পাসওয়ার্ড পরিবর্তন করুন।'
+                : 'Track remaining daily free cloud read (50,000) and write (20,000) units live and change the SEX section password.'}
             </p>
           </div>
         </div>
@@ -498,75 +498,162 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
             : isLow
             ? 'bg-amber-500'
             : 'bg-emerald-500';
+
+          const writeRemainingPct = Math.max(
+            0,
+            Math.min(100, Math.round((quotaStatus.writeRemaining / quotaStatus.writeLimit) * 100))
+          );
+          const isWriteEmpty = quotaStatus.writeRemaining <= 0 || quotaStatus.writeExhausted;
+          const isWriteLow = !isWriteEmpty && writeRemainingPct <= 25;
+          const writeBarColor = isWriteEmpty
+            ? 'bg-red-500'
+            : isWriteLow
+            ? 'bg-amber-500'
+            : 'bg-sky-500';
+
           return (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>{isBn ? 'দৈনিক ফ্রি রিড লিমিট' : 'Daily Free Read Limit'}</span>
-                </span>
-                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                  {remainingPct}%
-                </span>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Daily Free Read Limit (50,000) */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>{isBn ? 'দৈনিক ফ্রি রিড লিমিট' : 'Daily Free Read Limit'}</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                    {remainingPct}%
+                  </span>
+                </div>
 
-              <div className="flex items-baseline justify-between gap-2">
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {isBn ? 'বাকি আছে' : 'Remaining'}
+                <div className="flex items-baseline justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isBn ? 'বাকি আছে' : 'Remaining'}
+                    </div>
+                    <div
+                      className={`text-2xl font-extrabold tabular-nums leading-tight ${
+                        isEmpty
+                          ? 'text-red-600 dark:text-red-400'
+                          : isLow
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {quotaStatus.remaining.toLocaleString('en-US')}
+                    </div>
                   </div>
+                  <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums space-y-0.5">
+                    <div>
+                      {isBn ? 'মোট লিমিট: ' : 'Total: '}
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {quotaStatus.limit.toLocaleString('en-US')}
+                      </span>
+                    </div>
+                    <div>
+                      {isBn ? 'খরচ হয়েছে: ' : 'Used: '}
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {quotaStatus.used.toLocaleString('en-US')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   <div
-                    className={`text-2xl font-extrabold tabular-nums leading-tight ${
-                      isEmpty
-                        ? 'text-red-600 dark:text-red-400'
-                        : isLow
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    {quotaStatus.remaining.toLocaleString('en-US')}
-                  </div>
+                    className={`h-full transition-all duration-300 ${barColor}`}
+                    style={{ width: `${remainingPct}%` }}
+                  />
                 </div>
-                <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums space-y-0.5">
-                  <div>
-                    {isBn ? 'মোট লিমিট: ' : 'Total: '}
-                    <span className="font-semibold text-slate-700 dark:text-slate-200">
-                      {quotaStatus.limit.toLocaleString('en-US')}
-                    </span>
-                  </div>
-                  <div>
-                    {isBn ? 'খরচ হয়েছে: ' : 'Used: '}
-                    <span className="font-semibold text-slate-700 dark:text-slate-200">
-                      {quotaStatus.used.toLocaleString('en-US')}
-                    </span>
-                  </div>
-                </div>
-              </div>
 
-              <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${barColor}`}
-                  style={{ width: `${remainingPct}%` }}
-                />
-              </div>
-
-              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                {isEmpty
-                  ? isBn
-                    ? 'আজকের ফ্রি রিড লিমিট শেষ হয়েছে। আগামীকাল দৈনিক কোটা রিসেট হলেই আবার ৫০,০০০ পাওয়া যাবে।'
-                    : 'Daily free read quota exhausted today. Resets automatically tomorrow.'
-                  : isBn
-                  ? 'প্রতিটি ক্লাউড রিডে বাকি সংখ্যা কমবে (এই ডিভাইসের আনুমানিক হিসাব)। প্রতিদিন রিসেট হয়।'
-                  : 'Counts down on each cloud read from this device and resets daily.'}
-              </p>
-
-              {quotaStatus.writeExhausted && (
-                <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300 font-medium pt-1 border-t border-slate-200 dark:border-slate-800">
-                  {isBn
-                    ? 'আজকের দৈনিক ফ্রি রাইট কোটা (২০,০০০) শেষ হয়েছে। নতুন পোস্ট/তথ্য আপনার ডিভাইসে নিরাপদভাবে সেভ থাকবে এবং আগামীকাল কোটা রিসেট হলে ক্লাউডে সিঙ্ক হবে।'
-                    : 'Daily free write quota (20,000) reached today. Changes stay saved locally and sync once quota resets tomorrow.'}
+                <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {isEmpty
+                    ? isBn
+                      ? 'আজকের ফ্রি রিড লিমিট শেষ হয়েছে। আগামীকাল দৈনিক কোটা রিসেট হলেই আবার ৫০,০০০ পাওয়া যাবে।'
+                      : 'Daily free read quota exhausted today. Resets automatically tomorrow.'
+                    : isLow
+                    ? isBn
+                      ? 'সতর্কতা: দৈনিক ফ্রি রিড কোটা ২৫%-এর নিচে নেমে এসেছে।'
+                      : 'Warning: Daily free read quota is below 25%.'
+                    : isBn
+                    ? 'প্রতিটি ক্লাউড রিডে বাকি সংখ্যা কমবে। প্রতিদিন রিসেট হয়।'
+                    : 'Counts down on each cloud read and resets daily.'}
                 </p>
-              )}
+              </div>
+
+              {/* Daily Free Write Limit (20,000) */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <Database className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>{isBn ? 'দৈনিক ফ্রি রাইট কোটা' : 'Daily Free Write Quota'}</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                    {writeRemainingPct}%
+                  </span>
+                </div>
+
+                <div className="flex items-baseline justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isBn ? 'বাকি আছে' : 'Remaining'}
+                    </div>
+                    <div
+                      className={`text-2xl font-extrabold tabular-nums leading-tight ${
+                        isWriteEmpty
+                          ? 'text-red-600 dark:text-red-400'
+                          : isWriteLow
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-sky-600 dark:text-sky-400'
+                      }`}
+                    >
+                      {quotaStatus.writeRemaining.toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums space-y-0.5">
+                    <div>
+                      {isBn ? 'মোট লিমিট: ' : 'Total: '}
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {quotaStatus.writeLimit.toLocaleString('en-US')}
+                      </span>
+                    </div>
+                    <div>
+                      {isBn ? 'খরচ হয়েছে: ' : 'Used: '}
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {quotaStatus.writeUsed.toLocaleString('en-US')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${writeBarColor}`}
+                    style={{ width: `${writeRemainingPct}%` }}
+                  />
+                </div>
+
+                <p
+                  className={`text-[11px] leading-relaxed ${
+                    isWriteEmpty
+                      ? 'text-red-600 dark:text-red-400 font-medium'
+                      : isWriteLow
+                      ? 'text-amber-700 dark:text-amber-300 font-medium'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {isWriteEmpty
+                    ? isBn
+                      ? 'আজকের দৈনিক ফ্রি রাইট কোটা (২০,০০০) শেষ হয়েছে। নতুন পোস্ট/তথ্য আপনার ডিভাইসে নিরাপদভাবে সেভ থাকবে এবং আগামীকাল কোটা রিসেট হলে ক্লাউডে সিঙ্ক হবে।'
+                      : 'Daily free write quota (20,000) reached today. Changes stay saved locally and sync once quota resets tomorrow.'
+                    : isWriteLow
+                    ? isBn
+                      ? 'সতর্কতা: রাইট কোটা শেষের দিকে! বড় ফাইল/ভিডিও আপলোড করলে ২০,০০০ লিমিট দ্রুত শেষ হতে পারে।'
+                      : 'Warning: Write quota is running low. Large uploads consume units rapidly.'
+                    : isBn
+                    ? 'প্রতি ১ KB ডেটা সেভ/আপলোডে হিসাব কমে (বড় ছবি/ভিডিওতে বেশি খরচ হয়)। প্রতিদিন রিসেট হয়।'
+                    : 'Counts down per KB written (large media uses more units). Resets daily.'}
+                </p>
+              </div>
             </div>
           );
         })()}

@@ -13,6 +13,7 @@ interface DailyReadState {
 
 interface DailyWriteState {
   dateKey: string;
+  usedUnits: number;
   exhausted: boolean;
   updatedAt: number;
 }
@@ -23,6 +24,9 @@ export interface FirestoreDailyQuotaStatus {
   used: number;
   remaining: number;
   exhausted: boolean;
+  writeLimit: number;
+  writeUsed: number;
+  writeRemaining: number;
   writeExhausted: boolean;
   updatedAt: number;
 }
@@ -95,6 +99,7 @@ function loadWriteState(): DailyWriteState {
     if (!raw) {
       return {
         dateKey: todayKey,
+        usedUnits: 0,
         exhausted: false,
         updatedAt: Date.now(),
       };
@@ -103,18 +108,25 @@ function loadWriteState(): DailyWriteState {
     if (parsed.dateKey !== todayKey) {
       return {
         dateKey: todayKey,
+        usedUnits: 0,
         exhausted: false,
         updatedAt: Date.now(),
       };
     }
+    const usedUnits =
+      typeof parsed.usedUnits === 'number' && Number.isFinite(parsed.usedUnits) && parsed.usedUnits >= 0
+        ? Math.floor(parsed.usedUnits)
+        : 0;
     return {
       dateKey: todayKey,
+      usedUnits,
       exhausted: Boolean(parsed.exhausted),
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
     };
   } catch {
     return {
       dateKey: todayKey,
+      usedUnits: 0,
       exhausted: false,
       updatedAt: Date.now(),
     };
@@ -126,13 +138,20 @@ function toStatus(state: DailyReadState, writeState: DailyWriteState = loadWrite
     ? FIRESTORE_DAILY_FREE_READ_LIMIT
     : Math.min(FIRESTORE_DAILY_FREE_READ_LIMIT, Math.max(0, state.usedUnits));
   const remaining = Math.max(0, FIRESTORE_DAILY_FREE_READ_LIMIT - used);
+  const writeUsed = writeState.exhausted
+    ? FIRESTORE_DAILY_FREE_WRITE_LIMIT
+    : Math.min(FIRESTORE_DAILY_FREE_WRITE_LIMIT, Math.max(0, writeState.usedUnits));
+  const writeRemaining = Math.max(0, FIRESTORE_DAILY_FREE_WRITE_LIMIT - writeUsed);
   return {
     dateKey: state.dateKey,
     limit: FIRESTORE_DAILY_FREE_READ_LIMIT,
     used,
     remaining,
     exhausted: state.exhausted || remaining === 0,
-    writeExhausted: writeState.exhausted,
+    writeLimit: FIRESTORE_DAILY_FREE_WRITE_LIMIT,
+    writeUsed,
+    writeRemaining,
+    writeExhausted: writeState.exhausted || writeRemaining === 0,
     updatedAt: Math.max(state.updatedAt, writeState.updatedAt),
   };
 }
@@ -175,6 +194,7 @@ export function markFirestoreWriteQuotaExhausted(): void {
   if (current.exhausted) return;
   saveWriteState({
     dateKey: getFirebaseQuotaDateKey(),
+    usedUnits: Math.max(current.usedUnits, FIRESTORE_DAILY_FREE_WRITE_LIMIT),
     exhausted: true,
     updatedAt: Date.now(),
   });
@@ -185,6 +205,7 @@ export function clearFirestoreWriteQuotaExhausted(): void {
   if (!current.exhausted) return;
   saveWriteState({
     dateKey: getFirebaseQuotaDateKey(),
+    usedUnits: current.usedUnits >= FIRESTORE_DAILY_FREE_WRITE_LIMIT ? 0 : current.usedUnits,
     exhausted: false,
     updatedAt: Date.now(),
   });
@@ -213,8 +234,8 @@ export function subscribeFirestoreDailyQuota(
   };
 }
 
-export function estimateDocReadUnits(data: unknown): number {
-  if (!data || typeof data !== 'object') return 1;
+function estimatePayloadBytes(data: unknown): number {
+  if (!data || typeof data !== 'object') return 256;
   let bytes = 0;
   for (const [key, val] of Object.entries(data as Record<string, unknown>)) {
     bytes += key.length + 16;
@@ -230,7 +251,17 @@ export function estimateDocReadUnits(data: unknown): number {
       }
     }
   }
-  return Math.max(1, Math.ceil(bytes / 4096));
+  return bytes;
+}
+
+export function estimateDocReadUnits(data: unknown): number {
+  if (!data || typeof data !== 'object') return 1;
+  return Math.max(1, Math.ceil(estimatePayloadBytes(data) / 4096));
+}
+
+export function estimateDocWriteUnits(data?: unknown): number {
+  if (!data || typeof data !== 'object') return 1;
+  return Math.max(1, Math.ceil(estimatePayloadBytes(data) / 1024));
 }
 
 export function recordFirestoreReadUnits(units: number): void {
@@ -243,6 +274,18 @@ export function recordFirestoreReadUnits(units: number): void {
     updatedAt: Date.now(),
   };
   saveState(next);
+}
+
+export function recordFirestoreWriteUnits(units: number): void {
+  const cleanUnits = Math.max(0, Math.floor(units));
+  if (cleanUnits <= 0) return;
+  const current = loadWriteState();
+  const next: DailyWriteState = {
+    ...current,
+    usedUnits: current.usedUnits + cleanUnits,
+    updatedAt: Date.now(),
+  };
+  saveWriteState(next);
 }
 
 export function markFirestoreDailyQuotaExhausted(): void {

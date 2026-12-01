@@ -29,10 +29,12 @@ import {
   clearFirestoreDailyQuotaExhausted,
   clearFirestoreWriteQuotaExhausted,
   estimateDocReadUnits,
+  estimateDocWriteUnits,
   isFirestoreWriteQuotaExhausted,
   markFirestoreDailyQuotaExhausted,
   markFirestoreWriteQuotaExhausted,
   recordFirestoreReadUnits,
+  recordFirestoreWriteUnits,
 } from './firestoreQuotaTracker';
 import {
   deleteCachedMediaBlob,
@@ -126,7 +128,8 @@ async function runFirestoreWrite<T>(
   writeOp: () => Promise<T>,
   operationType: OperationType,
   path: string,
-  timeoutMs: number = 4500
+  timeoutMs: number = 4500,
+  writeUnits: number | ((result: T) => number) = 1
 ): Promise<T> {
   if (isFirestoreWriteBlocked()) {
     throw new Error('QUOTA_EXCEEDED');
@@ -149,6 +152,8 @@ async function runFirestoreWrite<T>(
     ]);
     if (timer !== undefined) clearTimeout(timer);
     clearFirestoreWriteBlocked();
+    const resolvedUnits = typeof writeUnits === 'function' ? writeUnits(result) : writeUnits;
+    recordFirestoreWriteUnits(resolvedUnits);
     return result;
   } catch (error) {
     if (timer !== undefined) clearTimeout(timer);
@@ -523,7 +528,9 @@ export async function upsertAccountDoc(account: AccountEntry): Promise<void> {
   await runFirestoreWrite(
     () => setDoc(doc(db, ACCOUNTS_PATH, docId), payload),
     OperationType.WRITE,
-    path
+    path,
+    4500,
+    estimateDocWriteUnits(payload)
   );
 }
 
@@ -544,7 +551,9 @@ export async function upsertEmailDoc(entry: EmailEntry): Promise<void> {
   await runFirestoreWrite(
     () => setDoc(doc(db, EMAILS_PATH, docId), payload),
     OperationType.WRITE,
-    path
+    path,
+    4500,
+    estimateDocWriteUnits(payload)
   );
 }
 
@@ -565,7 +574,9 @@ export async function upsertNoteDoc(note: NoteEntry): Promise<void> {
   await runFirestoreWrite(
     () => setDoc(doc(db, NOTES_PATH, docId), payload),
     OperationType.WRITE,
-    path
+    path,
+    4500,
+    estimateDocWriteUnits(payload)
   );
 }
 
@@ -585,7 +596,9 @@ export async function upsertSheetDoc(sheet: SheetEntry): Promise<void> {
   await runFirestoreWrite(
     () => setDoc(doc(db, SHEETS_PATH, payload.id), payload),
     OperationType.WRITE,
-    path
+    path,
+    4500,
+    estimateDocWriteUnits(payload)
   );
 }
 
@@ -603,20 +616,25 @@ export async function replaceRecoveryCodesInFirestore(
   previousCodes: RecoveryCode[],
   nextCodes: RecoveryCode[]
 ): Promise<void> {
+  const nextPayloads = nextCodes.map((rc) => cleanRecoveryPayload(rc));
+  const writeUnits =
+    previousCodes.length +
+    nextPayloads.reduce((sum, payload) => sum + estimateDocWriteUnits(payload), 0);
   await runFirestoreWrite(
     async () => {
       await Promise.all(
         previousCodes.map((rc) => deleteDoc(doc(db, RECOVERY_PATH, sanitizeDocId(rc.id))))
       );
       await Promise.all(
-        nextCodes.map((rc) => {
-          const payload = cleanRecoveryPayload(rc);
-          return setDoc(doc(db, RECOVERY_PATH, String(payload.id)), payload);
-        })
+        nextPayloads.map((payload) =>
+          setDoc(doc(db, RECOVERY_PATH, String(payload.id)), payload)
+        )
       );
     },
     OperationType.WRITE,
-    RECOVERY_PATH
+    RECOVERY_PATH,
+    4500,
+    Math.max(1, writeUnits)
   );
 }
 
@@ -703,7 +721,8 @@ export async function saveProfileMediaDoc(
         () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), payload),
         OperationType.WRITE,
         path,
-        15000
+        15000,
+        estimateDocWriteUnits(payload)
       );
       onProgress?.(100);
       return { ...entry, id: docId, chunkCount: 0, dataUrl: rawData || undefined };
@@ -720,33 +739,40 @@ export async function saveProfileMediaDoc(
       () => setDoc(doc(db, PROFILE_MEDIA_PATH, docId), parentPayload),
       OperationType.WRITE,
       path,
-      15000
+      15000,
+      estimateDocWriteUnits(parentPayload)
     );
     onProgress?.(62);
 
     const CHUNK_BATCH = 8;
     for (let start = 0; start < totalChunks; start += CHUNK_BATCH) {
       const batchEnd = Math.min(totalChunks, start + CHUNK_BATCH);
+      const chunkDocs: Array<{ chunkId: string; payload: Record<string, unknown> }> = [];
+      let batchWriteUnits = 0;
+      for (let i = start; i < batchEnd; i += 1) {
+        const slice = rawData.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
+        const chunkId = `chunk-${i}`;
+        const chunkPayload = {
+          id: chunkId,
+          mediaId: docId,
+          index: i,
+          data: slice,
+        };
+        batchWriteUnits += estimateDocWriteUnits(chunkPayload);
+        chunkDocs.push({ chunkId, payload: chunkPayload });
+      }
       await runFirestoreWrite(
         async () => {
-          const writes: Promise<void>[] = [];
-          for (let i = start; i < batchEnd; i += 1) {
-            const slice = rawData.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
-            const chunkId = `chunk-${i}`;
-            writes.push(
-              setDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', chunkId), {
-                id: chunkId,
-                mediaId: docId,
-                index: i,
-                data: slice,
-              })
-            );
-          }
-          await Promise.all(writes);
+          await Promise.all(
+            chunkDocs.map(({ chunkId, payload: chunkPayload }) =>
+              setDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', chunkId), chunkPayload)
+            )
+          );
         },
         OperationType.WRITE,
         `${path}/chunks`,
-        25000
+        25000,
+        batchWriteUnits
       );
       onProgress?.(Math.min(99, Math.round(62 + (batchEnd / totalChunks) * 37)));
     }
@@ -882,10 +908,12 @@ export async function deleteProfileMediaDoc(id: string): Promise<void> {
         );
       }
       await deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId));
+      return 1 + chunkSnap.size;
     },
     OperationType.DELETE,
     path,
-    15000
+    15000,
+    (units) => units
   );
 }
 
@@ -920,10 +948,12 @@ export async function updateProfileMediaDoc(
             chunkSnap.docs.map((c) => deleteDoc(doc(db, PROFILE_MEDIA_PATH, docId, 'chunks', c.id)))
           );
         }
+        return chunkSnap.size;
       },
       OperationType.DELETE,
       `${path}/chunks`,
-      15000
+      15000,
+      (units) => units
     );
     return saveProfileMediaDoc(
       { ...updatedEntry, id: docId, updatedAt: now },
@@ -958,7 +988,8 @@ export async function updateProfileMediaDoc(
     () => updateDoc(doc(db, PROFILE_MEDIA_PATH, docId), patch),
     OperationType.WRITE,
     path,
-    12000
+    12000,
+    estimateDocWriteUnits(patch)
   );
   options?.onProgress?.(100);
   return {
@@ -1378,7 +1409,8 @@ export async function saveSiteEntryConfig(config: SiteEntryConfig): Promise<Site
     () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
     OperationType.WRITE,
     path,
-    12000
+    12000,
+    estimateDocWriteUnits(payload)
   );
   clearPendingSiteConfigSync();
   return normalized;
@@ -1398,7 +1430,8 @@ export async function flushPendingSiteEntryConfig(): Promise<void> {
       () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
       OperationType.WRITE,
       `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`,
-      12000
+      12000,
+      estimateDocWriteUnits(payload)
     );
     clearPendingSiteConfigSync();
   } catch {
