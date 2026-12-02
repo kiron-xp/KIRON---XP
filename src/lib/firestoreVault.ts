@@ -1798,7 +1798,6 @@ export async function refreshSiteEntryConfigFromServer(
   if (isFirestoreQuotaCooldownActive()) return;
   const pendingTs = getEffectivePendingSiteTimestamp();
   const now = Date.now();
-  if (pendingTs > 0 && now - pendingTs < 15 * 60 * 1000) return;
   if (!options?.force && now - lastSiteConfigServerRefreshAt < 10_000) return;
   lastSiteConfigServerRefreshAt = now;
   try {
@@ -1811,8 +1810,16 @@ export async function refreshSiteEntryConfigFromServer(
     const raw = snapshot.data() as Partial<SiteEntryConfig>;
     recordFirestoreReadUnits(estimateDocReadUnits(raw));
     clearFirestoreQuotaCooldown();
+    const remoteUpdatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0;
     if (pendingTs > 0) {
-      clearPendingSiteConfigSync();
+      if (remoteUpdatedAt > pendingTs + 60_000) {
+        clearPendingSiteConfigSync();
+      } else {
+        if (!isFirestoreWriteBlocked()) {
+          void flushPendingSiteEntryConfig();
+        }
+        return;
+      }
     }
     const next: SiteEntryConfig = {
       ...DEFAULT_SITE_ENTRY_CONFIG,
@@ -1923,11 +1930,9 @@ export function subscribeToSiteEntryConfig(
       const cached = loadCachedSiteEntryConfig();
       const pendingTs = getEffectivePendingSiteTimestamp();
       const remoteUpdatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0;
-      const pendingIsSupersededOrStale =
-        pendingTs > 0 &&
-        ((remoteUpdatedAt > pendingTs + 60_000) || Date.now() - pendingTs > 15 * 60 * 1000);
+      const pendingIsSuperseded = pendingTs > 0 && remoteUpdatedAt > pendingTs + 60_000;
 
-      if (pendingIsSupersededOrStale) {
+      if (pendingIsSuperseded) {
         clearPendingSiteConfigSync();
       } else if (pendingTs > 0 && !snapshot.metadata.hasPendingWrites) {
         onConfig(cached);
