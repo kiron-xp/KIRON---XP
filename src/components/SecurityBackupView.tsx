@@ -1035,9 +1035,9 @@ export function SecurityBackupView({
         updateAggregateProgress();
       };
 
-      // Upload up to 8 files concurrently for ultra-fast multi-photo posting
-      for (let start = 0; start < files.length; start += 8) {
-        const batch = files.slice(start, start + 8);
+      const concurrency = kind === 'photo' || kind === 'screenshot' ? 2 : 1;
+      for (let start = 0; start < files.length; start += concurrency) {
+        const batch = files.slice(start, start + concurrency);
         await Promise.all(batch.map((file, offset) => uploadSingleFile(file, start + offset)));
       }
 

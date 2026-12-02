@@ -323,6 +323,7 @@ export default function App() {
         setFirestoreQuotaExceeded(true);
       }
     );
+    void flushPendingSiteEntryConfig();
     const syncSiteConfig = (force: boolean = false) => {
       if (document.visibilityState === 'hidden') return;
       void flushPendingSiteEntryConfig().then(() => {
@@ -332,7 +333,6 @@ export default function App() {
       });
     };
     const handleEventSync = () => syncSiteConfig(false);
-    syncSiteConfig(true);
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         syncSiteConfig(false);
@@ -530,11 +530,22 @@ export default function App() {
         profileMediaSinceCreatedAt: 0,
         ...sharedCallbacks,
       });
-      void refreshSharedVaultFromServer(sharedCallbacks, { force: true });
     };
 
-    const handleResumeSync = () => {
-      if (document.visibilityState === 'hidden') return;
+    let lastBackgroundedAt = 0;
+    const handleResumeSync = (event?: Event) => {
+      if (document.visibilityState === 'hidden') {
+        lastBackgroundedAt = Date.now();
+        return;
+      }
+      const wasLongBackground =
+        lastBackgroundedAt > 0 && Date.now() - lastBackgroundedAt >= 45_000;
+      if (event?.type === 'visibilitychange') {
+        lastBackgroundedAt = 0;
+      }
+      const shouldPullCollections =
+        event?.type === 'online' || event?.type === 'pageshow' || wasLongBackground;
+
       void Promise.allSettled([
         flushPendingSiteEntryConfig(),
         flushPendingVaultOps(),
@@ -542,7 +553,9 @@ export default function App() {
       ]).then(() => {
         if (cancelled) return;
         void refreshSiteEntryConfigFromServer((fresh) => setSiteConfig(fresh));
-        void refreshSharedVaultFromServer(sharedCallbacks);
+        if (shouldPullCollections) {
+          void refreshSharedVaultFromServer(sharedCallbacks);
+        }
       });
     };
 

@@ -63,6 +63,7 @@ const SITE_CONFIG_DOC_ID = 'entry';
 const SITE_CONFIG_CACHE_KEY = 'kiron_site_entry_cache_v1';
 const SITE_NOTICE_STORAGE_KEY = 'kiron_site_notice_board_v1';
 const SITE_CONFIG_PENDING_KEY = 'kiron_site_entry_pending_v1';
+const SITE_NOTICE_PENDING_KEY = 'kiron_site_notice_pending_v1';
 const MIGRATION_FLAG_KEY = 'kiron_firestore_migrated_v1';
 const QUOTA_COOLDOWN_KEY = 'kiron_firestore_quota_cooldown_until_v1';
 const WRITE_COOLDOWN_KEY = 'kiron_firestore_write_cooldown_until_v1';
@@ -253,6 +254,21 @@ function getPendingSiteConfigTimestamp(): number {
   }
 }
 
+function getPendingSiteNoticeTimestamp(): number {
+  try {
+    const raw = localStorage.getItem(SITE_NOTICE_PENDING_KEY);
+    if (!raw) return 0;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function getEffectivePendingSiteTimestamp(): number {
+  return Math.max(getPendingSiteConfigTimestamp(), getPendingSiteNoticeTimestamp());
+}
+
 function markPendingSiteConfigSync(updatedAt: number): void {
   try {
     localStorage.setItem(SITE_CONFIG_PENDING_KEY, String(updatedAt || Date.now()));
@@ -261,9 +277,26 @@ function markPendingSiteConfigSync(updatedAt: number): void {
   }
 }
 
+function markPendingSiteNoticeSync(updatedAt: number): void {
+  try {
+    localStorage.setItem(SITE_NOTICE_PENDING_KEY, String(updatedAt || Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
 function clearPendingSiteConfigSync(): void {
   try {
     localStorage.removeItem(SITE_CONFIG_PENDING_KEY);
+    localStorage.removeItem(SITE_NOTICE_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function clearPendingSiteNoticeSync(): void {
+  try {
+    localStorage.removeItem(SITE_NOTICE_PENDING_KEY);
   } catch {
     // ignore
   }
@@ -1625,7 +1658,7 @@ export async function saveSiteNoticeOnly(
     noticeBoard: cleanNotice,
     updatedAt,
   };
-  markPendingSiteConfigSync(updatedAt);
+  markPendingSiteNoticeSync(updatedAt);
   cacheSiteEntryConfig(nextConfig);
 
   const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
@@ -1659,7 +1692,7 @@ export async function saveSiteNoticeOnly(
     true
   );
 
-  clearPendingSiteConfigSync();
+  clearPendingSiteNoticeSync();
   return nextConfig;
 }
 
@@ -1667,20 +1700,55 @@ let flushingSiteConfig = false;
 export async function flushPendingSiteEntryConfig(): Promise<void> {
   if (flushingSiteConfig) return;
   if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
-  const pendingTs = getPendingSiteConfigTimestamp();
-  if (!pendingTs) return;
+  const fullPendingTs = getPendingSiteConfigTimestamp();
+  const noticePendingTs = getPendingSiteNoticeTimestamp();
+  if (!fullPendingTs && !noticePendingTs) return;
+
   flushingSiteConfig = true;
   try {
     const cached = loadCachedSiteEntryConfig();
-    const payload = cleanSiteEntryConfigPayload(cached);
-    await runFirestoreWrite(
-      () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
-      OperationType.WRITE,
-      `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`,
-      12000,
-      estimateDocWriteUnits(payload)
-    );
-    clearPendingSiteConfigSync();
+    if (fullPendingTs > 0) {
+      const payload = cleanSiteEntryConfigPayload(cached);
+      await runFirestoreWrite(
+        () => setDoc(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID), payload),
+        OperationType.WRITE,
+        `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`,
+        12000,
+        estimateDocWriteUnits(payload)
+      );
+      clearPendingSiteConfigSync();
+    } else if (noticePendingTs > 0) {
+      const cleanNotice = String(cached.noticeBoard ?? '').trim().slice(0, 600);
+      const updatedAt = Date.now();
+      const docRef = doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID);
+      await runFirestoreWrite(
+        async () => {
+          try {
+            await updateDoc(docRef, {
+              noticeBoard: cleanNotice ? cleanNotice : deleteField(),
+              updatedAt,
+            });
+          } catch (err) {
+            const code =
+              typeof err === 'object' && err !== null && 'code' in err
+                ? String((err as { code?: unknown }).code ?? '')
+                : '';
+            if (code === 'not-found' || code === 'permission-denied') {
+              const fallbackPayload = cleanSiteEntryConfigPayload({ ...cached, noticeBoard: cleanNotice });
+              fallbackPayload.updatedAt = updatedAt;
+              await setDoc(docRef, fallbackPayload);
+            } else {
+              throw err;
+            }
+          }
+        },
+        OperationType.WRITE,
+        `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`,
+        12000,
+        1
+      );
+      clearPendingSiteNoticeSync();
+    }
   } catch {
     // Still blocked or offline; keep local pending state safely intact
   } finally {
@@ -1694,9 +1762,10 @@ export async function refreshSiteEntryConfigFromServer(
   options?: { force?: boolean }
 ): Promise<void> {
   if (isFirestoreQuotaCooldownActive()) return;
-  if (getPendingSiteConfigTimestamp() > 0) return;
+  const pendingTs = getEffectivePendingSiteTimestamp();
   const now = Date.now();
-  if (!options?.force && now - lastSiteConfigServerRefreshAt < 3000) return;
+  if (pendingTs > 0 && now - pendingTs < 15 * 60 * 1000) return;
+  if (!options?.force && now - lastSiteConfigServerRefreshAt < 10_000) return;
   lastSiteConfigServerRefreshAt = now;
   try {
     await resumeFirestoreNetwork();
@@ -1705,6 +1774,9 @@ export async function refreshSiteEntryConfigFromServer(
     const raw = snapshot.data() as Partial<SiteEntryConfig>;
     recordFirestoreReadUnits(estimateDocReadUnits(raw));
     clearFirestoreQuotaCooldown();
+    if (pendingTs > 0) {
+      clearPendingSiteConfigSync();
+    }
     const next: SiteEntryConfig = {
       ...DEFAULT_SITE_ENTRY_CONFIG,
       ...raw,
@@ -1725,7 +1797,7 @@ export async function refreshSharedVaultFromServer(
 ): Promise<void> {
   if (isFirestoreQuotaCooldownActive()) return;
   const now = Date.now();
-  if (!options?.force && now - lastSharedVaultServerRefreshAt < 4000) return;
+  if (!options?.force && now - lastSharedVaultServerRefreshAt < 60_000) return;
   lastSharedVaultServerRefreshAt = now;
 
   try {
@@ -1809,11 +1881,15 @@ export function subscribeToSiteEntryConfig(
       if (!snapshot.exists()) return;
       const raw = snapshot.data() as Partial<SiteEntryConfig>;
       const cached = loadCachedSiteEntryConfig();
-      const pendingTs = getPendingSiteConfigTimestamp();
+      const pendingTs = getEffectivePendingSiteTimestamp();
+      const remoteUpdatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0;
+      const pendingIsSupersededOrStale =
+        pendingTs > 0 &&
+        ((remoteUpdatedAt > pendingTs + 60_000) || Date.now() - pendingTs > 15 * 60 * 1000);
 
-      // Only hold local cache if THIS device has an unsynced local write waiting in outbox;
-      // otherwise any live server snapshot from Firestore always wins immediately across all devices
-      if (pendingTs > 0 && !snapshot.metadata.hasPendingWrites) {
+      if (pendingIsSupersededOrStale) {
+        clearPendingSiteConfigSync();
+      } else if (pendingTs > 0 && !snapshot.metadata.hasPendingWrites) {
         onConfig(cached);
         if (!isFirestoreWriteBlocked()) {
           void flushPendingSiteEntryConfig();
