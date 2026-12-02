@@ -6,6 +6,7 @@ import {
   getDocFromServer,
   getDocs,
   getDocsFromServer,
+  increment,
   onSnapshot,
   orderBy,
   query,
@@ -34,15 +35,23 @@ import {
   resumeFirestoreNetwork,
 } from './firebase';
 import {
+  applyServerQuotaSnapshot,
+  beginQuotaFlush,
   clearFirestoreDailyQuotaExhausted,
   clearFirestoreWriteQuotaExhausted,
   estimateDocReadUnits,
   estimateDocWriteUnits,
+  finishQuotaFlushFailure,
+  finishQuotaFlushSuccess,
+  getFirebaseQuotaDateKey,
   isFirestoreWriteQuotaExhausted,
   markFirestoreDailyQuotaExhausted,
   markFirestoreWriteQuotaExhausted,
+  markQuotaServerSyncedIfMissing,
+  peekPendingQuotaDeltas,
   recordFirestoreReadUnits,
   recordFirestoreWriteUnits,
+  registerQuotaFlushScheduler,
 } from './firestoreQuotaTracker';
 import {
   deleteCachedMediaBlob,
@@ -59,6 +68,7 @@ const SHEETS_PATH = 'sheets';
 const RECOVERY_PATH = 'recoveryCodes';
 const PROFILE_MEDIA_PATH = 'profileMedia';
 const SITE_CONFIG_PATH = 'siteConfig';
+const QUOTA_STATS_PATH = 'quotaStats';
 const SITE_CONFIG_DOC_ID = 'entry';
 const SITE_CONFIG_CACHE_KEY = 'kiron_site_entry_cache_v1';
 const SITE_NOTICE_STORAGE_KEY = 'kiron_site_notice_board_v1';
@@ -1146,6 +1156,13 @@ export async function migrateLocalDataToFirestoreOnce(localVault: VaultData): Pr
       getDocs(query(collection(db, SHEETS_PATH), where('updatedAt', '>', 0))),
     ]);
 
+    for (const snap of [existingAccs, existingEmails, existingNotes, existingSheets]) {
+      const units = snap.empty
+        ? 1
+        : snap.docs.reduce((sum, d) => sum + estimateDocReadUnits(d.data()), 0);
+      recordFirestoreReadUnits(units);
+    }
+
     const accIds = new Set(existingAccs.docs.map((d) => d.id));
     const emailIds = new Set(existingEmails.docs.map((d) => d.id));
     const noteIds = new Set(existingNotes.docs.map((d) => d.id));
@@ -1390,16 +1407,33 @@ export interface SharedVaultCallbacks {
 }
 
 export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubscribe {
-  const trackSnapshotReads = (snapshot: {
-    metadata: { fromCache: boolean };
-    docChanges: () => Array<{ doc: { data: () => unknown } }>;
-  }) => {
-    if (snapshot.metadata.fromCache) return;
-    const changes = snapshot.docChanges();
-    if (changes.length === 0) return;
-    const units = changes.reduce((sum, change) => sum + estimateDocReadUnits(change.doc.data()), 0);
-    recordFirestoreReadUnits(units);
+  const createSnapshotReadTracker = () => {
+    let initialReadCounted = false;
+    return (snapshot: {
+      metadata: { fromCache: boolean };
+      docChanges: () => Array<{ doc: { data: () => unknown } }>;
+    }) => {
+      if (snapshot.metadata.fromCache) return;
+      const changes = snapshot.docChanges();
+      if (changes.length === 0) {
+        if (!initialReadCounted) {
+          initialReadCounted = true;
+          recordFirestoreReadUnits(1);
+        }
+        return;
+      }
+      initialReadCounted = true;
+      const units = changes.reduce((sum, change) => sum + estimateDocReadUnits(change.doc.data()), 0);
+      recordFirestoreReadUnits(units);
+    };
   };
+
+  const trackAccountsReads = createSnapshotReadTracker();
+  const trackEmailsReads = createSnapshotReadTracker();
+  const trackNotesReads = createSnapshotReadTracker();
+  const trackSheetsReads = createSnapshotReadTracker();
+  const trackRecoveryReads = createSnapshotReadTracker();
+  const trackMediaReads = createSnapshotReadTracker();
 
   const handleListenerError = (error: unknown, path: string) => {
     if (isHardQuotaError(error)) {
@@ -1418,7 +1452,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubAccounts = onSnapshot(
     query(collection(db, ACCOUNTS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
     (snapshot) => {
-      trackSnapshotReads(snapshot);
+      trackAccountsReads(snapshot);
       const list = snapshot.docs.map((d) => {
         const data = d.data() as AccountEntry;
         return data.accountName?.trim().toLowerCase() === 'user'
@@ -1435,7 +1469,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubEmails = onSnapshot(
     query(collection(db, EMAILS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
     (snapshot) => {
-      trackSnapshotReads(snapshot);
+      trackEmailsReads(snapshot);
       const list = snapshot.docs.map((d) => d.data() as EmailEntry);
       callbacks.onEmails(list, { fromCache: snapshot.metadata.fromCache });
     },
@@ -1447,7 +1481,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubNotes = onSnapshot(
     query(collection(db, NOTES_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
     (snapshot) => {
-      trackSnapshotReads(snapshot);
+      trackNotesReads(snapshot);
       const list = snapshot.docs.map((d) => d.data() as NoteEntry);
       callbacks.onNotes(list, { fromCache: snapshot.metadata.fromCache });
     },
@@ -1459,7 +1493,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubSheets = onSnapshot(
     query(collection(db, SHEETS_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
     (snapshot) => {
-      trackSnapshotReads(snapshot);
+      trackSheetsReads(snapshot);
       const list = snapshot.docs.map((d) =>
         firestoreDocToSheet(d.data() as Record<string, unknown>)
       );
@@ -1473,7 +1507,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
   const unsubRecovery = onSnapshot(
     query(collection(db, RECOVERY_PATH), where('code', '>=', '')),
     (snapshot) => {
-      trackSnapshotReads(snapshot);
+      trackRecoveryReads(snapshot);
       if (snapshot.docs.length > 0) {
         const list = snapshot.docs.map((d) => d.data() as RecoveryCode);
         callbacks.onRecoveryCodes(list, { fromCache: snapshot.metadata.fromCache });
@@ -1498,7 +1532,7 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
       orderBy('createdAt', 'desc')
     ),
     (snapshot) => {
-      trackSnapshotReads(snapshot);
+      trackMediaReads(snapshot);
       if (!snapshot.metadata.fromCache) {
         clearFirestoreQuotaCooldown();
       }
@@ -1770,7 +1804,10 @@ export async function refreshSiteEntryConfigFromServer(
   try {
     await resumeFirestoreNetwork();
     const snapshot = await getDocFromServer(doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID));
-    if (!snapshot.exists()) return;
+    if (!snapshot.exists()) {
+      recordFirestoreReadUnits(1);
+      return;
+    }
     const raw = snapshot.data() as Partial<SiteEntryConfig>;
     recordFirestoreReadUnits(estimateDocReadUnits(raw));
     clearFirestoreQuotaCooldown();
@@ -1818,7 +1855,10 @@ export async function refreshSharedVaultFromServer(
     ]);
 
     const recordSnapReads = (docs: Array<{ data: () => unknown }>) => {
-      if (docs.length === 0) return;
+      if (docs.length === 0) {
+        recordFirestoreReadUnits(1);
+        return;
+      }
       const units = docs.reduce((sum, d) => sum + estimateDocReadUnits(d.data()), 0);
       recordFirestoreReadUnits(units);
     };
@@ -1928,3 +1968,160 @@ export function subscribeToSiteEntryConfig(
     }
   );
 }
+
+let quotaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function flushSharedQuotaStats(): Promise<void> {
+  if (quotaFlushTimer !== null) {
+    clearTimeout(quotaFlushTimer);
+    quotaFlushTimer = null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (isFirestoreWriteBlocked()) return;
+
+  const pending = beginQuotaFlush();
+  if (!pending) return;
+
+  const selfWriteUnits = 1;
+  const dateKey = pending.dateKey;
+  const ref = doc(db, QUOTA_STATS_PATH, dateKey);
+
+  try {
+    await resumeFirestoreNetwork();
+    const writeDeltaTotal = pending.writeDelta + selfWriteUnits;
+    const updatePayload: Record<string, unknown> = {
+      readUnits: increment(pending.readDelta),
+      writeUnits: increment(writeDeltaTotal),
+      updatedAt: Date.now(),
+    };
+    if (pending.readExhausted) updatePayload.readExhausted = true;
+    if (pending.writeExhausted) updatePayload.writeExhausted = true;
+
+    try {
+      await updateDoc(ref, updatePayload);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'not-found') {
+        try {
+          await setDoc(ref, {
+            id: dateKey,
+            dateKey,
+            readUnits: pending.readDelta,
+            writeUnits: writeDeltaTotal,
+            readExhausted: pending.readExhausted,
+            writeExhausted: pending.writeExhausted,
+            updatedAt: Date.now(),
+          });
+        } catch (createErr) {
+          const createCode =
+            typeof createErr === 'object' && createErr !== null && 'code' in createErr
+              ? String((createErr as { code?: unknown }).code ?? '')
+              : '';
+          if (createCode === 'already-exists' || createCode === 'permission-denied') {
+            await updateDoc(ref, updatePayload);
+          } else {
+            throw createErr;
+          }
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    finishQuotaFlushSuccess(pending, selfWriteUnits);
+  } catch (err) {
+    if (isHardQuotaError(err)) {
+      markFirestoreWriteBlocked(true);
+    }
+    finishQuotaFlushFailure();
+  }
+}
+
+function scheduleQuotaFlush(): void {
+  if (isFirestoreWriteBlocked()) return;
+  const pending = peekPendingQuotaDeltas();
+  if (
+    pending.readDelta === 0 &&
+    pending.writeDelta === 0 &&
+    !pending.readExhausted &&
+    !pending.writeExhausted
+  ) {
+    return;
+  }
+  const hasWrites = pending.writeDelta > 0 || pending.readExhausted;
+  const targetDelay = hasWrites ? 2500 : 25000;
+  if (quotaFlushTimer !== null) {
+    if (!hasWrites) return;
+    clearTimeout(quotaFlushTimer);
+  }
+  quotaFlushTimer = setTimeout(() => {
+    quotaFlushTimer = null;
+    void flushSharedQuotaStats();
+  }, targetDelay);
+}
+
+registerQuotaFlushScheduler(scheduleQuotaFlush);
+
+export function subscribeToSharedQuotaStats(): Unsubscribe {
+  let activeDateKey = getFirebaseQuotaDateKey();
+  let initialReadCounted = false;
+  let unsubDoc: Unsubscribe | null = null;
+
+  const attach = (dateKey: string) => {
+    unsubDoc?.();
+    activeDateKey = dateKey;
+    initialReadCounted = false;
+    unsubDoc = onSnapshot(
+      doc(db, QUOTA_STATS_PATH, dateKey),
+      (snapshot) => {
+        if (!snapshot.metadata.fromCache && !initialReadCounted) {
+          initialReadCounted = true;
+          recordFirestoreReadUnits(1, { skipFlushTrigger: true });
+        }
+        if (snapshot.exists()) {
+          applyServerQuotaSnapshot(
+            snapshot.data() as {
+              dateKey?: string;
+              readUnits?: number;
+              writeUnits?: number;
+              readExhausted?: boolean;
+              writeExhausted?: boolean;
+              updatedAt?: number;
+            },
+            snapshot.metadata.hasPendingWrites
+          );
+        } else if (!snapshot.metadata.fromCache) {
+          markQuotaServerSyncedIfMissing(dateKey);
+        }
+      },
+      (error) => {
+        if (isHardQuotaError(error)) {
+          markFirestoreQuotaCooldown(true);
+          return;
+        }
+        if (isNetworkSyncError(error)) {
+          return;
+        }
+        console.warn('Quota stats listener warning:', error);
+      }
+    );
+  };
+
+  attach(activeDateKey);
+
+  const rolloverTimer = setInterval(() => {
+    const nextKey = getFirebaseQuotaDateKey();
+    if (nextKey !== activeDateKey) {
+      attach(nextKey);
+    }
+  }, 60_000);
+
+  return () => {
+    clearInterval(rolloverTimer);
+    unsubDoc?.();
+  };
+}
+

@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -170,6 +174,23 @@ service cloud.firestore {
         && data.updatedAt is number && data.updatedAt > 0;
     }
 
+    function isValidQuotaStats(data, dateKey) {
+      return data.keys().hasAll([
+          'id', 'dateKey', 'readUnits', 'writeUnits', 'readExhausted', 'writeExhausted', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'dateKey', 'readUnits', 'writeUnits', 'readExhausted', 'writeExhausted', 'updatedAt'
+        ])
+        && isValidDateKey(dateKey)
+        && data.id == dateKey
+        && data.dateKey == dateKey
+        && data.readUnits is number && data.readUnits >= 0 && data.readUnits <= 5000000
+        && data.writeUnits is number && data.writeUnits >= 0 && data.writeUnits <= 5000000
+        && data.readExhausted is bool
+        && data.writeExhausted is bool
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
     // Connection validation probe doc
     match /test/{docId} {
       allow get: if isValidId(docId);
@@ -290,6 +311,23 @@ service cloud.firestore {
           'showSocialLinks', 'showLogo', 'overlayOpacity', 'wallpaperDataUrl',
           'insideWallpaperDataUrl', 'insideOverlayOpacity',
           'entryPasswordHash', 'sexPasswordHash', 'updatedAt'
+        ]);
+    }
+
+    // Shared Project-Wide Daily Quota Usage Tracker
+    match /quotaStats/{dateKey} {
+      allow get: if isValidId(dateKey) && isValidDateKey(dateKey);
+      allow create: if isValidId(dateKey) && isValidQuotaStats(incoming(), dateKey);
+      allow update: if isValidId(dateKey)
+        && isValidQuotaStats(incoming(), dateKey)
+        && incoming().id == existing().id
+        && incoming().dateKey == existing().dateKey
+        && incoming().readUnits >= existing().readUnits
+        && incoming().writeUnits >= existing().writeUnits
+        && (!existing().readExhausted || incoming().readExhausted)
+        && (!existing().writeExhausted || incoming().writeExhausted)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'readUnits', 'writeUnits', 'readExhausted', 'writeExhausted', 'updatedAt'
         ]);
     }
   }

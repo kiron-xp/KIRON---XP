@@ -17,9 +17,11 @@ import {
 import {
   FirestoreDailyQuotaStatus,
   getFirestoreDailyQuotaStatus,
+  getQuotaResetInfo,
+  QuotaResetInfo,
   subscribeFirestoreDailyQuota,
 } from '../lib/firestoreQuotaTracker';
-import { DEFAULT_SITE_ENTRY_CONFIG } from '../lib/firestoreVault';
+import { DEFAULT_SITE_ENTRY_CONFIG, flushSharedQuotaStats } from '../lib/firestoreVault';
 import {
   compressImageForVault,
   saveLocalSexPassHash,
@@ -80,6 +82,7 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
   const [quotaStatus, setQuotaStatus] = useState<FirestoreDailyQuotaStatus>(() =>
     getFirestoreDailyQuotaStatus()
   );
+  const [resetInfo, setResetInfo] = useState<QuotaResetInfo>(() => getQuotaResetInfo());
   const [sexCurrentPass, setSexCurrentPass] = useState('');
   const [sexNewPass, setSexNewPass] = useState('');
   const [sexConfirmPass, setSexConfirmPass] = useState('');
@@ -92,9 +95,17 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    return subscribeFirestoreDailyQuota((next) => {
+    void flushSharedQuotaStats();
+    const unsub = subscribeFirestoreDailyQuota((next) => {
       setQuotaStatus(next);
     });
+    const timer = window.setInterval(() => {
+      setResetInfo(getQuotaResetInfo());
+    }, 60_000);
+    return () => {
+      window.clearInterval(timer);
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -464,8 +475,8 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isBn
-                ? 'দৈনিক ফ্রি রিড (৫০,০০০) ও রাইট (২০,০০০) কোটা শেষ হওয়ার আগেই লাইভ হিসাব দেখুন এবং SEX পাসওয়ার্ড পরিবর্তন করুন।'
-                : 'Track remaining daily free cloud read (50,000) and write (20,000) units live and change the SEX section password.'}
+                ? 'দৈনিক ফ্রি রিড (৫০,০০০) ও রাইট (৪০,০০০) কোটা শেষ হওয়ার আগেই লাইভ হিসাব দেখুন এবং SEX পাসওয়ার্ড পরিবর্তন করুন।'
+                : 'Track remaining daily free cloud read (50,000) and write (40,000) units live across devices and change the SEX section password.'}
             </p>
           </div>
         </div>
@@ -552,19 +563,19 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
                 <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
                   {isEmpty
                     ? isBn
-                      ? 'আজকের ফ্রি রিড লিমিট শেষ হয়েছে। আগামীকাল দৈনিক কোটা রিসেট হলেই আবার ৫০,০০০ পাওয়া যাবে।'
-                      : 'Daily free read quota exhausted today. Resets automatically tomorrow.'
+                      ? 'আজকের ফ্রি রিড লিমিট (৫০,০০০) শেষ হয়েছে। আগামীকাল দৈনিক কোটা রিসেট হলেই আবার ৫০,০০০ পাওয়া যাবে।'
+                      : 'Daily free read quota (50,000) exhausted today. Resets automatically tomorrow.'
                     : isLow
                     ? isBn
                       ? 'সতর্কতা: দৈনিক ফ্রি রিড কোটা ২৫%-এর নিচে নেমে এসেছে।'
                       : 'Warning: Daily free read quota is below 25%.'
                     : isBn
-                    ? 'প্রতিটি ক্লাউড রিডে বাকি সংখ্যা কমবে। প্রতিদিন রিসেট হয়।'
-                    : 'Counts down on each cloud read and resets daily.'}
+                    ? 'প্রতিটি ৪ KB ক্লাউড রিডে বাকি সংখ্যা কমে (অ্যাপ ও ওয়েবসাইট একসাথে হিসাব হয়)।'
+                    : 'Counts down per 4 KB cloud read across App & Website and resets daily.'}
                 </p>
               </div>
 
-              {/* Daily Free Write Limit (20,000) */}
+              {/* Daily Free Write Limit (40,000 — Firestore Enterprise Edition) */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -627,16 +638,32 @@ export function SiteSettingsView({ lang, config, onSaveConfig }: SiteSettingsVie
                 >
                   {isWriteEmpty
                     ? isBn
-                      ? 'আজকের দৈনিক ফ্রি রাইট কোটা (২০,০০০) শেষ হয়েছে। নতুন পোস্ট/তথ্য আপনার ডিভাইসে নিরাপদভাবে সেভ থাকবে এবং আগামীকাল কোটা রিসেট হলে ক্লাউডে সিঙ্ক হবে।'
-                      : 'Daily free write quota (20,000) reached today. Changes stay saved locally and sync once quota resets tomorrow.'
+                      ? 'আজকের দৈনিক ফ্রি রাইট কোটা (৪০,০০০) শেষ হয়েছে। নতুন পোস্ট/তথ্য আপনার ডিভাইসে নিরাপদভাবে সেভ থাকবে এবং কোটা রিসেট হলে ক্লাউডে সিঙ্ক হবে।'
+                      : 'Daily free write quota (40,000) reached today. Changes stay saved locally and sync once quota resets.'
                     : isWriteLow
                     ? isBn
-                      ? 'সতর্কতা: রাইট কোটা শেষের দিকে! বড় ফাইল/ভিডিও আপলোড করলে ২০,০০০ লিমিট দ্রুত শেষ হতে পারে।'
+                      ? 'সতর্কতা: রাইট কোটা শেষের দিকে! বড় ফাইল/ভিডিও আপলোড করলে ৪০,০০০ লিমিট দ্রুত শেষ হতে পারে।'
                       : 'Warning: Write quota is running low. Large uploads consume units rapidly.'
                     : isBn
-                    ? 'প্রতি ১ KB ডেটা সেভ/আপলোডে হিসাব কমে (বড় ছবি/ভিডিওতে বেশি খরচ হয়)। প্রতিদিন রিসেট হয়।'
-                    : 'Counts down per KB written (large media uses more units). Resets daily.'}
+                    ? 'প্রতি ১ KB ডেটা সেভ/আপলোডে হিসাব কমে (অ্যাপ ও ওয়েবসাইট একসাথে হিসাব হয়)।'
+                    : 'Counts down per 1 KB written across App & Website and resets daily.'}
                 </p>
+              </div>
+
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
+                <span>
+                  {isBn
+                    ? `দৈনিক রিসেট সময় (BD): দুপুর ${resetInfo.dhakaResetTimeLabel} • বাকি ${resetInfo.remainingHours} ঘণ্টা ${resetInfo.remainingMinutes} মিনিট`
+                    : `Daily reset: ${resetInfo.remainingHours}h ${resetInfo.remainingMinutes}m remaining (${resetInfo.dhakaResetTimeLabel} BD)`}
+                </span>
+                <a
+                  href="https://console.firebase.google.com/project/the-terrain-ssmzh/firestore/databases/kiron-xp-vault/usage"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  {isBn ? 'অফিসিয়াল Firebase কনসোল দেখুন' : 'View Official Firebase Usage'}
+                </a>
               </div>
             </div>
           );

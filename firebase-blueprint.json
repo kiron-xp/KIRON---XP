@@ -414,6 +414,41 @@
         "overlayOpacity",
         "updatedAt"
       ]
+    },
+    "QuotaStats": {
+      "title": "QuotaStats",
+      "description": "Shared daily Firestore Enterprise Edition read and write unit counter keyed by Pacific Time date (YYYY-MM-DD).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "readUnits": {
+          "type": "number"
+        },
+        "writeUnits": {
+          "type": "number"
+        },
+        "readExhausted": {
+          "type": "boolean"
+        },
+        "writeExhausted": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "dateKey", "readUnits", "writeUnits", "readExhausted", "writeExhausted", "updatedAt"]
     }
   },
   "firestore": {
@@ -448,6 +483,10 @@
     "/siteConfig/{configId}": {
       "schema": { "$ref": "#/entities/SiteEntryConfig" },
       "description": "Shared entry screen bio, social links, appearance, and password hash."
+    },
+    "/quotaStats/{dateKey}": {
+      "schema": { "$ref": "#/entities/QuotaStats" },
+      "description": "Project-wide daily live read/write unit counter synced across Website and App clients."
     }
   }
 }

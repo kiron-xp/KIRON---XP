@@ -43,6 +43,7 @@ import {
   flushPendingMediaOps,
   flushPendingSiteEntryConfig,
   flushPendingVaultOps,
+  flushSharedQuotaStats,
   isCloudSyncDeferredError,
   isQuotaExceededError,
   loadCachedSiteEntryConfig,
@@ -56,6 +57,7 @@ import {
   saveProfileMediaDoc,
   saveSiteEntryConfig,
   saveSiteNoticeOnly,
+  subscribeToSharedQuotaStats,
   subscribeToSharedVault,
   subscribeToSiteEntryConfig,
   updateProfileMediaDoc,
@@ -323,9 +325,13 @@ export default function App() {
         setFirestoreQuotaExceeded(true);
       }
     );
+    const unsubQuota = subscribeToSharedQuotaStats();
     void flushPendingSiteEntryConfig();
     const syncSiteConfig = (force: boolean = false) => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden') {
+        void flushSharedQuotaStats();
+        return;
+      }
       void flushPendingSiteEntryConfig().then(() => {
         void refreshSiteEntryConfigFromServer((fresh) => {
           setSiteConfig(fresh);
@@ -333,6 +339,9 @@ export default function App() {
       });
     };
     const handleEventSync = () => syncSiteConfig(false);
+    const handlePageHide = () => {
+      void flushSharedQuotaStats();
+    };
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         syncSiteConfig(false);
@@ -341,13 +350,16 @@ export default function App() {
     window.addEventListener('online', handleEventSync);
     window.addEventListener('focus', handleEventSync);
     window.addEventListener('pageshow', handleEventSync);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleEventSync);
     return () => {
       window.clearInterval(pollTimer);
       window.removeEventListener('online', handleEventSync);
       window.removeEventListener('focus', handleEventSync);
       window.removeEventListener('pageshow', handleEventSync);
+      window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleEventSync);
+      unsubQuota();
       unsubscribe();
     };
   }, []);
