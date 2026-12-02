@@ -63,6 +63,7 @@ export type PendingMediaOp =
       type: 'upsert';
       id: string;
       entry: ProfileMediaEntry;
+      needsFileUpload?: boolean;
       updatedAt: number;
     }
   | {

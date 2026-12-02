@@ -34,6 +34,8 @@ import {
   ReceivedSharePayload,
 } from './lib/shareTarget';
 import {
+  clearFirestoreQuotaCooldown,
+  clearFirestoreWriteBlocked,
   dataUrlToBlob,
   deleteAccountDoc,
   deleteEmailDoc,
@@ -44,7 +46,9 @@ import {
   flushPendingSiteEntryConfig,
   flushPendingVaultOps,
   flushSharedQuotaStats,
+  hasPendingSiteConfigSync,
   isCloudSyncDeferredError,
+  isFirestoreWriteBlocked,
   isQuotaExceededError,
   loadCachedSiteEntryConfig,
   loadPendingVaultOps,
@@ -65,7 +69,10 @@ import {
   upsertEmailDoc,
   upsertNoteDoc,
 } from './lib/firestoreVault';
-import { isFirestoreWriteQuotaExhausted } from './lib/firestoreQuotaTracker';
+import {
+  getFirebaseQuotaDateKey,
+  isFirestoreWriteQuotaExhausted,
+} from './lib/firestoreQuotaTracker';
 import { getTranslations } from './lib/i18n';
 import {
   deleteCachedMediaBlob,
@@ -544,6 +551,7 @@ export default function App() {
       });
     };
 
+    let activeDateKey = getFirebaseQuotaDateKey();
     let lastBackgroundedAt = 0;
     const handleResumeSync = (event?: Event) => {
       if (document.visibilityState === 'hidden') {
@@ -562,14 +570,72 @@ export default function App() {
         flushPendingSiteEntryConfig(),
         flushPendingVaultOps(),
         flushPendingMediaOps(),
-      ]).then(() => {
+      ]).then(async () => {
         if (cancelled) return;
+        const remainingMedia = await loadPendingMediaOps();
+        if (
+          !hasPendingSiteConfigSync() &&
+          loadPendingVaultOps().length === 0 &&
+          remainingMedia.length === 0 &&
+          !isFirestoreWriteBlocked()
+        ) {
+          setFirestoreQuotaExceeded(false);
+        }
         void refreshSiteEntryConfigFromServer((fresh) => setSiteConfig(fresh));
         if (shouldPullCollections) {
           void refreshSharedVaultFromServer(sharedCallbacks);
         }
       });
     };
+
+    const runOutboxAndRolloverCheck = async () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const currentDateKey = getFirebaseQuotaDateKey();
+      if (currentDateKey !== activeDateKey) {
+        activeDateKey = currentDateKey;
+        clearFirestoreQuotaCooldown();
+        clearFirestoreWriteBlocked();
+        setFirestoreQuotaExceeded(false);
+        await Promise.allSettled([
+          flushPendingSiteEntryConfig(),
+          flushPendingVaultOps(),
+          flushPendingMediaOps(),
+        ]);
+        if (cancelled) return;
+        void refreshSiteEntryConfigFromServer((fresh) => setSiteConfig(fresh), { force: true });
+        void refreshSharedVaultFromServer(sharedCallbacks, { force: true });
+        return;
+      }
+
+      if (isFirestoreWriteBlocked()) return;
+
+      const pendingMedia = await loadPendingMediaOps();
+      const hasWork =
+        hasPendingSiteConfigSync() || loadPendingVaultOps().length > 0 || pendingMedia.length > 0;
+      if (!hasWork) return;
+
+      await Promise.allSettled([
+        flushPendingSiteEntryConfig(),
+        flushPendingVaultOps(),
+        flushPendingMediaOps(),
+      ]);
+      if (cancelled) return;
+      const afterMedia = await loadPendingMediaOps();
+      if (
+        !hasPendingSiteConfigSync() &&
+        loadPendingVaultOps().length === 0 &&
+        afterMedia.length === 0 &&
+        !isFirestoreWriteBlocked()
+      ) {
+        setFirestoreQuotaExceeded(false);
+      }
+    };
+
+    const outboxTimer = window.setInterval(() => {
+      void runOutboxAndRolloverCheck();
+    }, 20_000);
 
     window.addEventListener('online', handleResumeSync);
     window.addEventListener('focus', handleResumeSync);
@@ -580,6 +646,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      window.clearInterval(outboxTimer);
       window.removeEventListener('online', handleResumeSync);
       window.removeEventListener('focus', handleResumeSync);
       window.removeEventListener('pageshow', handleResumeSync);
@@ -1123,6 +1190,7 @@ export default function App() {
       type: 'upsert',
       id: docId,
       entry: localEntry,
+      needsFileUpload: true,
       updatedAt: Date.now(),
     });
     onProgress?.(52);
@@ -1197,6 +1265,7 @@ export default function App() {
       type: 'upsert',
       id: docId,
       entry: localEntry,
+      needsFileUpload: Boolean(options?.newFilePicked),
       updatedAt: Date.now(),
     });
     if (options?.newFilePicked) {
@@ -1776,8 +1845,8 @@ export default function App() {
                                 : 'Notice deleted live for all users.'
                               : status === 'quota'
                               ? lang === 'bn'
-                                ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — শুধু এই ডিভাইস থেকে মুছেছে।'
-                                : 'Cloud quota reached — deleted locally only.'
+                                ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — ডিভাইসে সেভ আছে, কোটা ফিরলেই সবার থেকে মুছে যাবে।'
+                                : 'Daily cloud write quota reached — saved locally and will delete live once quota resets.'
                               : lang === 'bn'
                               ? 'নেটওয়ার্ক ধীর বা অফলাইন — নেট পেলেই সবার থেকে মুছে যাবে।'
                               : 'Offline/slow network — queued to delete live once online.'
@@ -1815,8 +1884,8 @@ export default function App() {
                               : 'Notice saved live for all users.'
                             : status === 'quota'
                             ? lang === 'bn'
-                              ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — শুধু এই ডিভাইসে সেভ হয়েছে।'
-                              : 'Daily cloud write quota reached — saved locally only.'
+                              ? 'আজকের ফ্রি ক্লাউড রাইট কোটা শেষ — ডিভাইসে সেভ আছে, কোটা ফিরলেই সবার কাছে যাবে।'
+                              : 'Daily cloud write quota reached — saved locally and will sync live once quota resets.'
                             : lang === 'bn'
                             ? 'নেটওয়ার্ক ধীর বা অফলাইন — এই ডিভাইসে সেভ আছে, নেট পেলেই সবার কাছে যাবে।'
                             : 'Offline/slow network — saved locally and will sync live once online.'

@@ -79,32 +79,53 @@ const QUOTA_COOLDOWN_KEY = 'kiron_firestore_quota_cooldown_until_v1';
 const WRITE_COOLDOWN_KEY = 'kiron_firestore_write_cooldown_until_v1';
 const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 
-export function isFirestoreQuotaCooldownActive(): boolean {
+function isDateScopedCooldownActive(storageKey: string): boolean {
   try {
-    const raw = sessionStorage.getItem(QUOTA_COOLDOWN_KEY);
+    const raw = sessionStorage.getItem(storageKey);
     if (!raw) return false;
+    const todayKey = getFirebaseQuotaDateKey();
+    const parts = raw.split(':');
+    if (parts.length === 2) {
+      const [savedDate, untilStr] = parts;
+      if (savedDate !== todayKey) {
+        sessionStorage.removeItem(storageKey);
+        return false;
+      }
+      const until = Number(untilStr);
+      if (!Number.isFinite(until) || until <= Date.now()) {
+        sessionStorage.removeItem(storageKey);
+        return false;
+      }
+      return true;
+    }
     const until = Number(raw);
-    return Number.isFinite(until) && until > Date.now();
+    if (!Number.isFinite(until) || until <= Date.now()) {
+      sessionStorage.removeItem(storageKey);
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+export function isFirestoreQuotaCooldownActive(): boolean {
+  return isDateScopedCooldownActive(QUOTA_COOLDOWN_KEY);
 }
 
 export function isFirestoreWriteBlocked(): boolean {
   if (isFirestoreWriteQuotaExhausted()) return true;
-  try {
-    const raw = sessionStorage.getItem(WRITE_COOLDOWN_KEY);
-    if (!raw) return false;
-    const until = Number(raw);
-    return Number.isFinite(until) && until > Date.now();
-  } catch {
-    return false;
-  }
+  return isDateScopedCooldownActive(WRITE_COOLDOWN_KEY);
+}
+
+export function hasPendingSiteConfigSync(): boolean {
+  return getEffectivePendingSiteTimestamp() > 0;
 }
 
 export function markFirestoreQuotaCooldown(isHardQuota: boolean = false): void {
   try {
-    sessionStorage.setItem(QUOTA_COOLDOWN_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+    const todayKey = getFirebaseQuotaDateKey();
+    sessionStorage.setItem(QUOTA_COOLDOWN_KEY, `${todayKey}:${Date.now() + QUOTA_COOLDOWN_MS}`);
   } catch {
     // ignore
   }
@@ -115,7 +136,8 @@ export function markFirestoreQuotaCooldown(isHardQuota: boolean = false): void {
 
 export function markFirestoreWriteBlocked(isHardWriteQuota: boolean = false): void {
   try {
-    sessionStorage.setItem(WRITE_COOLDOWN_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+    const todayKey = getFirebaseQuotaDateKey();
+    sessionStorage.setItem(WRITE_COOLDOWN_KEY, `${todayKey}:${Date.now() + QUOTA_COOLDOWN_MS}`);
   } catch {
     // ignore
   }
@@ -1302,7 +1324,7 @@ export function removePendingVaultOp(kind: PendingVaultOp['kind'], id: string): 
 let flushingVaultOps = false;
 export async function flushPendingVaultOps(): Promise<void> {
   if (flushingVaultOps) return;
-  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
+  if (isFirestoreWriteBlocked()) return;
   const ops = loadPendingVaultOps();
   if (ops.length === 0) return;
 
@@ -1347,7 +1369,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 export async function flushPendingMediaOps(): Promise<void> {
-  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
+  if (isFirestoreWriteBlocked()) return;
   const ops = await loadPendingMediaOps();
   if (ops.length === 0) return;
 
@@ -1359,14 +1381,15 @@ export async function flushPendingMediaOps(): Promise<void> {
         await removePendingMediaOp(op.id);
       } else {
         let entryToSync = op.entry;
-        if (!entryToSync.dataUrl && entryToSync.kind !== 'number') {
+        const needsBlobUpload = op.needsFileUpload !== false;
+        if (needsBlobUpload && !entryToSync.dataUrl && entryToSync.kind !== 'number') {
           const cachedBlob = await loadCachedMediaBlob(sanitizeDocId(op.id));
           if (cachedBlob) {
             const restoredDataUrl = await blobToDataUrl(cachedBlob);
             entryToSync = { ...entryToSync, dataUrl: restoredDataUrl };
           }
         }
-        if (!entryToSync.dataUrl && entryToSync.chunkCount > 0) {
+        if (!needsBlobUpload || (!entryToSync.dataUrl && entryToSync.chunkCount > 0)) {
           await updateProfileMediaDoc(entryToSync, {
             newFilePicked: false,
             isBackgroundSync: true,
@@ -1407,6 +1430,11 @@ export interface SharedVaultCallbacks {
 }
 
 export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubscribe {
+  let destroyed = false;
+  let needsReattach = false;
+  let activeDateKey = getFirebaseQuotaDateKey();
+  let unsubCurrent: () => void = () => {};
+
   const createSnapshotReadTracker = () => {
     let initialReadCounted = false;
     return (snapshot: {
@@ -1428,134 +1456,178 @@ export function subscribeToSharedVault(callbacks: SharedVaultCallbacks): Unsubsc
     };
   };
 
-  const trackAccountsReads = createSnapshotReadTracker();
-  const trackEmailsReads = createSnapshotReadTracker();
-  const trackNotesReads = createSnapshotReadTracker();
-  const trackSheetsReads = createSnapshotReadTracker();
-  const trackRecoveryReads = createSnapshotReadTracker();
-  const trackMediaReads = createSnapshotReadTracker();
+  const attach = () => {
+    if (destroyed) return;
+    unsubCurrent();
+    needsReattach = false;
+    activeDateKey = getFirebaseQuotaDateKey();
 
-  const handleListenerError = (error: unknown, path: string) => {
-    if (isHardQuotaError(error)) {
-      markFirestoreQuotaCooldown(true);
-      console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached data.`);
-      callbacks.onQuotaExceeded?.();
-      return;
-    }
-    if (isNetworkSyncError(error)) {
-      console.warn(`Transient network interruption while listening to ${path}. Waiting to reconnect.`);
-      return;
-    }
-    handleFirestoreError(error, OperationType.LIST, path);
+    const trackAccountsReads = createSnapshotReadTracker();
+    const trackEmailsReads = createSnapshotReadTracker();
+    const trackNotesReads = createSnapshotReadTracker();
+    const trackSheetsReads = createSnapshotReadTracker();
+    const trackRecoveryReads = createSnapshotReadTracker();
+    const trackMediaReads = createSnapshotReadTracker();
+
+    const handleListenerError = (error: unknown, path: string) => {
+      if (isHardQuotaError(error)) {
+        markFirestoreQuotaCooldown(true);
+        needsReattach = true;
+        console.warn(`Firestore daily quota exceeded while listening to ${path}. Waiting for reset.`);
+        callbacks.onQuotaExceeded?.();
+        return;
+      }
+      if (isNetworkSyncError(error)) {
+        needsReattach = true;
+        console.warn(`Transient network interruption while listening to ${path}. Waiting to reconnect.`);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    };
+
+    const unsubAccounts = onSnapshot(
+      query(collection(db, ACCOUNTS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
+      (snapshot) => {
+        trackAccountsReads(snapshot);
+        const list = snapshot.docs.map((d) => {
+          const data = d.data() as AccountEntry;
+          return data.accountName?.trim().toLowerCase() === 'user'
+            ? { ...data, accountName: '' }
+            : data;
+        });
+        callbacks.onAccounts(list, { fromCache: snapshot.metadata.fromCache });
+      },
+      (error) => {
+        handleListenerError(error, ACCOUNTS_PATH);
+      }
+    );
+
+    const unsubEmails = onSnapshot(
+      query(collection(db, EMAILS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
+      (snapshot) => {
+        trackEmailsReads(snapshot);
+        const list = snapshot.docs.map((d) => d.data() as EmailEntry);
+        callbacks.onEmails(list, { fromCache: snapshot.metadata.fromCache });
+      },
+      (error) => {
+        handleListenerError(error, EMAILS_PATH);
+      }
+    );
+
+    const unsubNotes = onSnapshot(
+      query(collection(db, NOTES_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
+      (snapshot) => {
+        trackNotesReads(snapshot);
+        const list = snapshot.docs.map((d) => d.data() as NoteEntry);
+        callbacks.onNotes(list, { fromCache: snapshot.metadata.fromCache });
+      },
+      (error) => {
+        handleListenerError(error, NOTES_PATH);
+      }
+    );
+
+    const unsubSheets = onSnapshot(
+      query(collection(db, SHEETS_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
+      (snapshot) => {
+        trackSheetsReads(snapshot);
+        const list = snapshot.docs.map((d) =>
+          firestoreDocToSheet(d.data() as Record<string, unknown>)
+        );
+        callbacks.onSheets(list, { fromCache: snapshot.metadata.fromCache });
+      },
+      (error) => {
+        handleListenerError(error, SHEETS_PATH);
+      }
+    );
+
+    const unsubRecovery = onSnapshot(
+      query(collection(db, RECOVERY_PATH), where('code', '>=', '')),
+      (snapshot) => {
+        trackRecoveryReads(snapshot);
+        if (snapshot.docs.length > 0) {
+          const list = snapshot.docs.map((d) => d.data() as RecoveryCode);
+          callbacks.onRecoveryCodes(list, { fromCache: snapshot.metadata.fromCache });
+        }
+      },
+      (error) => {
+        handleListenerError(error, RECOVERY_PATH);
+      }
+    );
+
+    const mediaSince =
+      typeof callbacks.profileMediaSinceCreatedAt === 'number' &&
+      callbacks.profileMediaSinceCreatedAt > 0
+        ? callbacks.profileMediaSinceCreatedAt
+        : 0;
+    const isDeltaMediaQuery = mediaSince > 0;
+
+    const unsubProfileMedia = onSnapshot(
+      query(
+        collection(db, PROFILE_MEDIA_PATH),
+        where('createdAt', '>', mediaSince),
+        orderBy('createdAt', 'desc')
+      ),
+      (snapshot) => {
+        trackMediaReads(snapshot);
+        if (!snapshot.metadata.fromCache) {
+          clearFirestoreQuotaCooldown();
+        }
+        if (callbacks.onProfileMedia) {
+          const list = snapshot.docs.map((d) => d.data() as ProfileMediaEntry);
+          callbacks.onProfileMedia(list, {
+            isDelta: isDeltaMediaQuery,
+            fromCache: snapshot.metadata.fromCache,
+          });
+        }
+      },
+      (error) => {
+        handleListenerError(error, PROFILE_MEDIA_PATH);
+      }
+    );
+
+    unsubCurrent = () => {
+      unsubAccounts();
+      unsubEmails();
+      unsubNotes();
+      unsubSheets();
+      unsubRecovery();
+      unsubProfileMedia();
+    };
   };
 
-  const unsubAccounts = onSnapshot(
-    query(collection(db, ACCOUNTS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
-    (snapshot) => {
-      trackAccountsReads(snapshot);
-      const list = snapshot.docs.map((d) => {
-        const data = d.data() as AccountEntry;
-        return data.accountName?.trim().toLowerCase() === 'user'
-          ? { ...data, accountName: '' }
-          : data;
-      });
-      callbacks.onAccounts(list, { fromCache: snapshot.metadata.fromCache });
-    },
-    (error) => {
-      handleListenerError(error, ACCOUNTS_PATH);
-    }
-  );
+  attach();
 
-  const unsubEmails = onSnapshot(
-    query(collection(db, EMAILS_PATH), where('createdAt', '>', 0), orderBy('createdAt', 'desc')),
-    (snapshot) => {
-      trackEmailsReads(snapshot);
-      const list = snapshot.docs.map((d) => d.data() as EmailEntry);
-      callbacks.onEmails(list, { fromCache: snapshot.metadata.fromCache });
-    },
-    (error) => {
-      handleListenerError(error, EMAILS_PATH);
+  const tryRecover = () => {
+    if (destroyed) return;
+    const currentKey = getFirebaseQuotaDateKey();
+    const rolledOver = currentKey !== activeDateKey;
+    if (rolledOver) {
+      clearFirestoreQuotaCooldown();
+      clearFirestoreWriteBlocked();
+      attach();
+      return;
     }
-  );
-
-  const unsubNotes = onSnapshot(
-    query(collection(db, NOTES_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
-    (snapshot) => {
-      trackNotesReads(snapshot);
-      const list = snapshot.docs.map((d) => d.data() as NoteEntry);
-      callbacks.onNotes(list, { fromCache: snapshot.metadata.fromCache });
-    },
-    (error) => {
-      handleListenerError(error, NOTES_PATH);
+    if (
+      needsReattach &&
+      !isFirestoreQuotaCooldownActive() &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      attach();
     }
-  );
+  };
 
-  const unsubSheets = onSnapshot(
-    query(collection(db, SHEETS_PATH), where('updatedAt', '>', 0), orderBy('updatedAt', 'desc')),
-    (snapshot) => {
-      trackSheetsReads(snapshot);
-      const list = snapshot.docs.map((d) =>
-        firestoreDocToSheet(d.data() as Record<string, unknown>)
-      );
-      callbacks.onSheets(list, { fromCache: snapshot.metadata.fromCache });
-    },
-    (error) => {
-      handleListenerError(error, SHEETS_PATH);
-    }
-  );
-
-  const unsubRecovery = onSnapshot(
-    query(collection(db, RECOVERY_PATH), where('code', '>=', '')),
-    (snapshot) => {
-      trackRecoveryReads(snapshot);
-      if (snapshot.docs.length > 0) {
-        const list = snapshot.docs.map((d) => d.data() as RecoveryCode);
-        callbacks.onRecoveryCodes(list, { fromCache: snapshot.metadata.fromCache });
-      }
-    },
-    (error) => {
-      handleListenerError(error, RECOVERY_PATH);
-    }
-  );
-
-  const mediaSince =
-    typeof callbacks.profileMediaSinceCreatedAt === 'number' &&
-    callbacks.profileMediaSinceCreatedAt > 0
-      ? callbacks.profileMediaSinceCreatedAt
-      : 0;
-  const isDeltaMediaQuery = mediaSince > 0;
-
-  const unsubProfileMedia = onSnapshot(
-    query(
-      collection(db, PROFILE_MEDIA_PATH),
-      where('createdAt', '>', mediaSince),
-      orderBy('createdAt', 'desc')
-    ),
-    (snapshot) => {
-      trackMediaReads(snapshot);
-      if (!snapshot.metadata.fromCache) {
-        clearFirestoreQuotaCooldown();
-      }
-      if (callbacks.onProfileMedia) {
-        const list = snapshot.docs.map((d) => d.data() as ProfileMediaEntry);
-        callbacks.onProfileMedia(list, {
-          isDelta: isDeltaMediaQuery,
-          fromCache: snapshot.metadata.fromCache,
-        });
-      }
-    },
-    (error) => {
-      handleListenerError(error, PROFILE_MEDIA_PATH);
-    }
-  );
+  const recoveryTimer = window.setInterval(tryRecover, 30_000);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', tryRecover);
+  }
 
   return () => {
-    unsubAccounts();
-    unsubEmails();
-    unsubNotes();
-    unsubSheets();
-    unsubRecovery();
-    unsubProfileMedia();
+    destroyed = true;
+    window.clearInterval(recoveryTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', tryRecover);
+    }
+    unsubCurrent();
   };
 }
 
@@ -1733,7 +1805,7 @@ export async function saveSiteNoticeOnly(
 let flushingSiteConfig = false;
 export async function flushPendingSiteEntryConfig(): Promise<void> {
   if (flushingSiteConfig) return;
-  if (isFirestoreWriteBlocked() || isFirestoreQuotaCooldownActive()) return;
+  if (isFirestoreWriteBlocked()) return;
   const fullPendingTs = getPendingSiteConfigTimestamp();
   const noticePendingTs = getPendingSiteNoticeTimestamp();
   if (!fullPendingTs && !noticePendingTs) return;
@@ -1918,60 +1990,108 @@ export function subscribeToSiteEntryConfig(
   onConfig: (config: SiteEntryConfig) => void,
   onQuotaExceeded?: () => void
 ): Unsubscribe {
-  return onSnapshot(
-    doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID),
-    (snapshot) => {
-      if (!snapshot.metadata.fromCache && snapshot.exists()) {
-        recordFirestoreReadUnits(estimateDocReadUnits(snapshot.data()));
-        clearFirestoreQuotaCooldown();
-      }
-      if (!snapshot.exists()) return;
-      const raw = snapshot.data() as Partial<SiteEntryConfig>;
-      const cached = loadCachedSiteEntryConfig();
-      const pendingTs = getEffectivePendingSiteTimestamp();
-      const remoteUpdatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0;
-      const pendingIsSuperseded = pendingTs > 0 && remoteUpdatedAt > pendingTs + 60_000;
+  let destroyed = false;
+  let needsReattach = false;
+  let activeDateKey = getFirebaseQuotaDateKey();
+  let unsubCurrent: Unsubscribe = () => {};
 
-      if (pendingIsSuperseded) {
-        clearPendingSiteConfigSync();
-      } else if (pendingTs > 0 && !snapshot.metadata.hasPendingWrites) {
-        onConfig(cached);
-        if (!isFirestoreWriteBlocked()) {
-          void flushPendingSiteEntryConfig();
+  const attach = () => {
+    if (destroyed) return;
+    unsubCurrent();
+    needsReattach = false;
+    activeDateKey = getFirebaseQuotaDateKey();
+
+    unsubCurrent = onSnapshot(
+      doc(db, SITE_CONFIG_PATH, SITE_CONFIG_DOC_ID),
+      (snapshot) => {
+        if (!snapshot.metadata.fromCache && snapshot.exists()) {
+          recordFirestoreReadUnits(estimateDocReadUnits(snapshot.data()));
+          clearFirestoreQuotaCooldown();
         }
-        return;
-      }
+        if (!snapshot.exists()) return;
+        const raw = snapshot.data() as Partial<SiteEntryConfig>;
+        const cached = loadCachedSiteEntryConfig();
+        const pendingTs = getEffectivePendingSiteTimestamp();
+        const remoteUpdatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0;
+        const pendingIsSuperseded = pendingTs > 0 && remoteUpdatedAt > pendingTs + 60_000;
 
-      if (snapshot.metadata.fromCache && !cached.updatedAt) {
-        return;
-      }
+        if (pendingIsSuperseded) {
+          clearPendingSiteConfigSync();
+        } else if (pendingTs > 0 && !snapshot.metadata.hasPendingWrites) {
+          onConfig(cached);
+          if (!isFirestoreWriteBlocked()) {
+            void flushPendingSiteEntryConfig();
+          }
+          return;
+        }
 
-      const next: SiteEntryConfig = {
-        ...DEFAULT_SITE_ENTRY_CONFIG,
-        ...raw,
-        id: SITE_CONFIG_DOC_ID,
-        noticeBoard: typeof raw.noticeBoard === 'string' ? raw.noticeBoard : '',
-      };
-      if (!snapshot.metadata.fromCache) {
-        cacheSiteEntryConfig(next);
+        if (snapshot.metadata.fromCache && !cached.updatedAt) {
+          return;
+        }
+
+        const next: SiteEntryConfig = {
+          ...DEFAULT_SITE_ENTRY_CONFIG,
+          ...raw,
+          id: SITE_CONFIG_DOC_ID,
+          noticeBoard: typeof raw.noticeBoard === 'string' ? raw.noticeBoard : '',
+        };
+        if (!snapshot.metadata.fromCache) {
+          cacheSiteEntryConfig(next);
+        }
+        onConfig(next);
+      },
+      (error) => {
+        const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
+        if (isHardQuotaError(error)) {
+          markFirestoreQuotaCooldown(true);
+          needsReattach = true;
+          console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached site config.`);
+          onQuotaExceeded?.();
+          return;
+        }
+        if (isNetworkSyncError(error)) {
+          needsReattach = true;
+          console.warn(`Transient network interruption while listening to ${path}. Using cached site config.`);
+          return;
+        }
+        handleFirestoreError(error, OperationType.GET, path);
       }
-      onConfig(next);
-    },
-    (error) => {
-      const path = `${SITE_CONFIG_PATH}/${SITE_CONFIG_DOC_ID}`;
-      if (isHardQuotaError(error)) {
-        markFirestoreQuotaCooldown(true);
-        console.warn(`Firestore daily quota exceeded while listening to ${path}. Using cached site config.`);
-        onQuotaExceeded?.();
-        return;
-      }
-      if (isNetworkSyncError(error)) {
-        console.warn(`Transient network interruption while listening to ${path}. Using cached site config.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.GET, path);
+    );
+  };
+
+  attach();
+
+  const tryRecover = () => {
+    if (destroyed) return;
+    const currentKey = getFirebaseQuotaDateKey();
+    if (currentKey !== activeDateKey) {
+      clearFirestoreQuotaCooldown();
+      clearFirestoreWriteBlocked();
+      attach();
+      return;
     }
-  );
+    if (
+      needsReattach &&
+      !isFirestoreQuotaCooldownActive() &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      attach();
+    }
+  };
+
+  const recoveryTimer = window.setInterval(tryRecover, 30_000);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', tryRecover);
+  }
+
+  return () => {
+    destroyed = true;
+    window.clearInterval(recoveryTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', tryRecover);
+    }
+    unsubCurrent();
+  };
 }
 
 let quotaFlushTimer: ReturnType<typeof setTimeout> | null = null;
